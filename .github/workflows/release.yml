@@ -17,7 +17,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: true
       - id: v
@@ -36,7 +36,7 @@ jobs:
     needs: version
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: true
       - name: Install dependencies
@@ -52,7 +52,7 @@ jobs:
         run: |
           chmod +x twitch-viewer-*.AppImage
           APPIMAGE_EXTRACT_AND_RUN=1 ./twitch-viewer-*.AppImage --version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: appimage
           path: twitch-viewer-*.AppImage
@@ -66,7 +66,7 @@ jobs:
     steps:
       - name: Install dependencies
         run: pacman -Syu --noconfirm --needed git cmake pkgconf glfw mpv curl libwebp openssl freetype2 fontconfig libglvnd
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: true
       - name: Build package
@@ -83,7 +83,7 @@ jobs:
         run: |
           pacman -U --noconfirm twitch-viewer-*.pkg.tar.zst
           twitch-viewer --version
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: arch-package
           path: twitch-viewer-*.pkg.tar.zst
@@ -97,10 +97,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           submodules: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           path: dist
           merge-multiple: true
