@@ -46,7 +46,15 @@ if [[ ! -x linuxdeploy ]]; then
 fi
 OUT="twitch-viewer-$VERSION-x86_64.AppImage"
 export APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 LINUXDEPLOY_OUTPUT_VERSION="$VERSION" LDAI_OUTPUT="$OUT" OUTPUT="$OUT"
-./linuxdeploy --appdir "$APPDIR" \
+# Use the host's copies of these: libdecor looks for its plugins in distro-specific folders, and GLib
+# must match what the host's GPU drivers (e.g. nvidia-vaapi-driver via GStreamer) were built against.
+# Every desktop distro ships them.
+EXCLUDE=()
+for lib in 'libdecor-0.so*' 'libglib-2.0.so*' 'libgobject-2.0.so*' 'libgio-2.0.so*' 'libgmodule-2.0.so*' \
+           'libwayland-*.so*' 'libxkbcommon.so*'; do
+  EXCLUDE+=(--exclude-library "$lib")
+done
+./linuxdeploy --appdir "$APPDIR" "${EXCLUDE[@]}" \
   --executable "$APPDIR/usr/bin/twitch-viewer" \
   --desktop-file "$APPDIR/usr/share/applications/twitch-viewer.desktop" \
   --icon-file "$APPDIR/usr/share/icons/hicolor/256x256/apps/twitch-viewer.png" \
