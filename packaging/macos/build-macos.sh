@@ -38,5 +38,10 @@ fi
 cp LICENSE "$STAGE/LICENSE.txt"
 ln -s /Applications "$STAGE/Applications"
 OUT="twitch-viewer-$VERSION-macos-$ARCH.dmg"
-hdiutil create -volname "Twitch Viewer" -srcfolder "$STAGE" -ov -format UDZO "$ROOT/$OUT"
+# hdiutil sometimes fails with "Resource busy" on CI machines; try a few times.
+for attempt in 1 2 3 4 5; do
+  if hdiutil create -volname "Twitch Viewer" -srcfolder "$STAGE" -ov -format UDZO "$ROOT/$OUT"; then break; fi
+  if [[ $attempt == 5 ]]; then exit 1; fi
+  sleep $((attempt * 5))
+done
 echo "built $ROOT/$OUT"
