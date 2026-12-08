@@ -13,6 +13,7 @@ import argparse
 import functools
 import http.server
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -139,7 +140,7 @@ def main():
             continue
         subprocess.run([a.ffmpeg, "-loglevel", "error", "-y", "-i", ppm, os.path.join(a.out, f"shot{i}.png")],
                        check=True)
-        os.replace(ppm, os.path.join(work, os.path.basename(ppm)))  # keep only the PNGs in --out
+        shutil.move(ppm, os.path.join(work, os.path.basename(ppm)))  # keep only the PNGs in --out
         w, h, px = read_ppm(os.path.join(work, os.path.basename(ppm)))
         # The video tile is in the middle of the window; the test pattern has many colors.
         n = distinct_colors(w, h, px, 0.2, 0.25, 0.7, 0.75)
