@@ -1,0 +1,30 @@
+// Windows resources: icon (GLFW also uses GLFW_ICON for the window) and version info. Configured by CMake.
+#include <winver.h>
+
+GLFW_ICON ICON "@CMAKE_SOURCE_DIR@/packaging/windows/twitch-viewer.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "txj-xyz"
+      VALUE "FileDescription", "Twitch Viewer"
+      VALUE "FileVersion", "@PROJECT_VERSION@"
+      VALUE "InternalName", "twitch-viewer"
+      VALUE "LegalCopyright", "MIT License"
+      VALUE "OriginalFilename", "twitch-viewer.exe"
+      VALUE "ProductName", "Twitch Viewer"
+      VALUE "ProductVersion", "@PROJECT_VERSION@"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

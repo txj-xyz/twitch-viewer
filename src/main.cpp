@@ -1,12 +1,16 @@
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
-#include <strings.h>
+#include <filesystem>
 #include <string>
 #include <vector>
 
-#include <GLFW/glfw3.h>
+#include "gl.hpp"  // before ImGui's GL backend: sets up the platform's GL headers
+
+#if !defined(_WIN32) && !defined(__APPLE__)
 #include <fontconfig/fontconfig.h>
+#endif
 
 #include "imgui.h"
 #include "imgui_freetype.h"
@@ -16,8 +20,8 @@
 
 #include "app.hpp"
 #include "config.hpp"
-#include "gl.hpp"
 #include "http.hpp"
+#include "net.hpp"
 #include "util.hpp"
 
 namespace {
@@ -27,6 +31,13 @@ struct FontFile {
     int index = 0;
 };
 
+bool is_scalable_font(const std::string& path) {
+    // ImGui's FreeType loader handles TTF/OTF/TTC; skip bitmap formats.
+    std::string ext = path.size() > 4 ? to_lower(path.substr(path.size() - 4)) : "";
+    return ext == ".ttf" || ext == ".otf" || ext == ".ttc" || ext == ".otc";
+}
+
+#if !defined(_WIN32) && !defined(__APPLE__)
 FontFile fc_match(const char* pattern) {
     FontFile out;
     FcPattern* p = FcNameParse(reinterpret_cast<const FcChar8*>(pattern));
@@ -42,27 +53,43 @@ FontFile fc_match(const char* pattern) {
         FcPatternDestroy(m);
     }
     FcPatternDestroy(p);
-    // ImGui's FreeType loader handles TTF/OTF/TTC; skip bitmap formats.
-    auto ends = [&](const char* ext) {
-        size_t n = strlen(ext);
-        return out.path.size() > n && strcasecmp(out.path.c_str() + out.path.size() - n, ext) == 0;
-    };
-    if (!(ends(".ttf") || ends(".otf") || ends(".ttc") || ends(".otc"))) out.path.clear();
+    if (!is_scalable_font(out.path)) out.path.clear();
     return out;
+}
+#endif
+
+// Main UI font first, then fallbacks for symbols and CJK.
+std::vector<FontFile> ui_font_files() {
+    std::vector<FontFile> files;
+    auto add = [&](FontFile f) {
+        if (f.path.empty() || !is_scalable_font(f.path)) return;
+        std::error_code ec;
+        if (!std::filesystem::exists(fs_path(f.path), ec)) return;
+        for (auto& e : files)
+            if (e.path == f.path && e.index == f.index) return;
+        files.push_back(f);
+    };
+#if defined(_WIN32)
+    std::string dir = "C:\\Windows\\Fonts\\";
+    if (const char* w = std::getenv("WINDIR"); w && *w) dir = std::string(w) + "\\Fonts\\";
+    for (const char* f : {"segoeui.ttf", "seguisym.ttf", "YuGothR.ttc", "meiryo.ttc", "msyh.ttc", "malgun.ttf"})
+        add({dir + f, 0});
+#elif defined(__APPLE__)
+    for (const char* f : {"/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/HelveticaNeue.ttc",
+                          "/System/Library/Fonts/Helvetica.ttc", "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+                          "/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/AppleSDGothicNeo.ttc"})
+        add({f, 0});
+#else
+    FcInit();
+    for (const char* pat : {"sans-serif", "DejaVu Sans", "sans-serif:lang=ja", "sans-serif:lang=ko"}) add(fc_match(pat));
+#endif
+    return files;
 }
 
 void setup_fonts() {
     ImGuiIO& io = ImGui::GetIO();
-    FcInit();
-    // Main UI font + fallbacks for symbols and CJK. Glyphs are rasterized on demand.
-    std::vector<FontFile> files;
-    for (const char* pat : {"sans-serif", "DejaVu Sans", "sans-serif:lang=ja", "sans-serif:lang=ko"}) {
-        FontFile f = fc_match(pat);
-        if (f.path.empty()) continue;
-        bool dup = false;
-        for (auto& e : files) dup |= (e.path == f.path && e.index == f.index);
-        if (!dup) files.push_back(f);
-    }
+    // Glyphs are rasterized on demand, so the CJK fallbacks cost nothing until used.
+    std::vector<FontFile> files = ui_font_files();
     bool first = true;
     for (auto& f : files) {
         ImFontConfig cfg;
@@ -118,7 +145,18 @@ void setup_theme() {
 
 }  // namespace
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    // A GUI program has no console; when run from one (cmd, PowerShell), print --version/--help there.
+    if (argc > 1 && GetStdHandle(STD_OUTPUT_HANDLE) == nullptr && AttachConsole(ATTACH_PARENT_PROCESS)) {
+        freopen("CONOUT$", "w", stdout);
+        freopen("CONOUT$", "w", stderr);
+    }
+#endif
     if (argc > 1 && (std::string(argv[1]) == "--version" || std::string(argv[1]) == "-v")) {
         printf("twitch-viewer %s\n", TV_VERSION);
         return 0;
@@ -127,8 +165,11 @@ int main(int argc, char** argv) {
         printf("usage: twitch-viewer [channel...]\n\nOpens the given channels (or your last session).\n");
         return 0;
     }
+    net_init();
     http_global_init();
     Config cfg;
+    std::error_code ec;
+    const bool first_run = !std::filesystem::exists(fs_path(Config::path()), ec);
     cfg.load();
 
     glfwSetErrorCallback([](int code, const char* desc) { fprintf(stderr, "glfw %d: %s\n", code, desc); });
@@ -136,6 +177,9 @@ int main(int argc, char** argv) {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+#if defined(__APPLE__)
+    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);  // macOS only offers forward-compatible core contexts
+#endif
     glfwWindowHintString(GLFW_WAYLAND_APP_ID, "twitch-viewer");
     glfwWindowHintString(GLFW_X11_CLASS_NAME, "twitch-viewer");
     glfwWindowHintString(GLFW_X11_INSTANCE_NAME, "twitch-viewer");
@@ -146,6 +190,17 @@ int main(int argc, char** argv) {
     }
     glfwMakeContextCurrent(win);
     glfwSwapInterval(1);
+#if defined(_WIN32)
+    // Windows reports display scaling (125%, 150%, ...) as a content scale rather than a bigger framebuffer:
+    // start new users at that UI scale. It can be changed in Settings.
+    if (first_run) {
+        float xs = 1, ys = 1;
+        glfwGetWindowContentScale(win, &xs, &ys);
+        if (xs > 1.05f) cfg.ui_scale = std::clamp(xs, 0.75f, 2.5f);
+    }
+#else
+    (void)first_run;
+#endif
     if (!gl.load()) {
         fprintf(stderr, "OpenGL framebuffer functions unavailable\n");
         return 1;

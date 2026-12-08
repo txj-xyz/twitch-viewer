@@ -2,8 +2,8 @@
 
 #include <cstdio>
 #include <fstream>
+#include <filesystem>
 #include <sstream>
-#include <sys/stat.h>
 
 #include <nlohmann/json.hpp>
 
@@ -24,7 +24,7 @@ static void get_to(const json& j, const char* key, T& out) {
 }
 
 void Config::load() {
-    std::ifstream f(path());
+    std::ifstream f(fs_path(path()));
     if (!f) return;
     std::stringstream ss;
     ss << f.rdbuf();
@@ -171,11 +171,13 @@ void Config::save() const {
     // Write atomically and keep it private: it holds the OAuth token.
     std::string p = path();
     std::string tmp = p + ".tmp";
+    namespace fs = std::filesystem;
     {
-        std::ofstream f(tmp, std::ios::trunc);
+        std::ofstream f(fs_path(tmp), std::ios::trunc);
         if (!f) return;
         f << j.dump(2);
     }
-    chmod(tmp.c_str(), 0600);
-    std::rename(tmp.c_str(), p.c_str());
+    std::error_code ec;
+    fs::permissions(fs_path(tmp), fs::perms::owner_read | fs::perms::owner_write, ec);
+    fs::rename(fs_path(tmp), fs_path(p), ec);  // replaces the old file, also on Windows
 }

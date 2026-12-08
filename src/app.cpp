@@ -1128,7 +1128,13 @@ void App::draw_settings_video() {
     if (!proxy_ok_) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "The ad-block proxy failed to start; ads can't be blocked.");
 
     ImGui::SeparatorText("Decoding & buffering");
+#if defined(_WIN32)
+    static const char* hw[] = {"auto-safe", "auto-copy-safe", "d3d11va", "nvdec", "no"};
+#elif defined(__APPLE__)
+    static const char* hw[] = {"auto-safe", "videotoolbox", "videotoolbox-copy", "no"};
+#else
     static const char* hw[] = {"auto-safe", "auto-copy-safe", "vaapi", "nvdec", "vulkan", "no"};
+#endif
     if (ImGui::BeginCombo("Hardware decoding", cfg_.hwdec.c_str())) {
         for (auto* h : hw)
             if (ImGui::Selectable(h, cfg_.hwdec == h)) cfg_.hwdec = h;

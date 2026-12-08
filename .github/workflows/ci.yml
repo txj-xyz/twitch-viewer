@@ -55,3 +55,50 @@ jobs:
           cmake --build build -j"$(nproc)"
       - name: Smoke test
         run: ./build/twitch-viewer --version
+
+  windows:
+    name: Build (Windows, MSYS2)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-glfw mingw-w64-ucrt-x86_64-mpv
+            mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-libwebp mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-freetype
+      - id: build
+        name: Build
+        run: echo "dir=$(cygpath -w "$(packaging/windows/build-windows.sh ci)")" >> "$GITHUB_OUTPUT"
+      - name: Smoke test (without MSYS2 on PATH, like a user's PC)
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $out = & "${{ steps.build.outputs.dir }}\twitch-viewer.exe" --version | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "twitch-viewer.exe exited with $LASTEXITCODE (a DLL missing?)" }
+          if ($out -notmatch "twitch-viewer") { throw "unexpected output: $out" }
+          $out
+
+  macos:
+    name: Build (macOS, Apple Silicon)
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - name: Install dependencies
+        env:
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+        run: brew install cmake pkgconf glfw mpv webp freetype openssl@3
+      - name: Build app and disk image
+        run: packaging/macos/build-macos.sh ci

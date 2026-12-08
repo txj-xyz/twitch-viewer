@@ -8,10 +8,12 @@
 
 #include "gl.hpp"
 
-#include <GLFW/glfw3.h>
+#if !defined(_WIN32) && !defined(__APPLE__)
+#define TV_LINUX_DISPLAY 1
 #define GLFW_EXPOSE_NATIVE_X11
 #define GLFW_EXPOSE_NATIVE_WAYLAND
 #include <GLFW/glfw3native.h>
+#endif
 
 #include <mpv/client.h>
 #include <mpv/render_gl.h>
@@ -55,13 +57,16 @@ bool Player::init(GLFWwindow*, const std::string& hwdec, std::string& err) {
         {MPV_RENDER_PARAM_INVALID, nullptr},  // optionally replaced by the native display below
         {MPV_RENDER_PARAM_INVALID, nullptr},
     };
+#if TV_LINUX_DISPLAY
     // Give mpv the native display so hardware decoding can use zero-copy interop.
+    // (Windows and macOS need nothing extra: mpv finds D3D11/VideoToolbox interop on its own.)
     int platform = glfwGetPlatform();
     if (platform == GLFW_PLATFORM_WAYLAND) {
         params[2] = {MPV_RENDER_PARAM_WL_DISPLAY, glfwGetWaylandDisplay()};
     } else if (platform == GLFW_PLATFORM_X11) {
         params[2] = {MPV_RENDER_PARAM_X11_DISPLAY, glfwGetX11Display()};
     }
+#endif
 
     if (mpv_render_context_create(&rctx_, mpv_, params) < 0) {
         err = "failed to create mpv render context";

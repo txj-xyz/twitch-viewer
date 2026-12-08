@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 project(twitch-viewer VERSION 0.1.0 LANGUAGES C CXX)
+if(WIN32)
+  enable_language(RC)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -8,16 +11,22 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(DEPS REQUIRED IMPORTED_TARGET
-  glfw3 mpv libcurl libwebp libwebpdemux openssl freetype2 fontconfig)
+set(TV_PKG_DEPS glfw3 mpv libwebp libwebpdemux freetype2)
+if(NOT WIN32 AND NOT APPLE)
+  list(APPEND TV_PKG_DEPS fontconfig)  # font lookup; Windows and macOS use fixed system font paths
+endif()
+pkg_check_modules(DEPS REQUIRED IMPORTED_TARGET ${TV_PKG_DEPS})
+find_package(CURL REQUIRED)     # on macOS: the system libcurl, which uses the system's certificates
+find_package(OpenSSL REQUIRED)  # chat (IRC over TLS)
 set(OpenGL_GL_PREFERENCE GLVND)
 find_package(OpenGL REQUIRED)
 find_package(Threads REQUIRED)
 
 set(IMGUI_DIR ${CMAKE_SOURCE_DIR}/third_party/imgui)
 
-add_executable(twitch-viewer
+add_executable(twitch-viewer WIN32 MACOSX_BUNDLE
   src/main.cpp
+  src/net.cpp
   src/app.cpp
   src/chat_view.cpp
   src/video_view.cpp
@@ -59,14 +68,38 @@ target_compile_definitions(twitch-viewer PRIVATE
 )
 
 target_link_libraries(twitch-viewer PRIVATE
-  PkgConfig::DEPS OpenGL::GL Threads::Threads ${CMAKE_DL_LIBS})
+  PkgConfig::DEPS CURL::libcurl OpenSSL::SSL OpenSSL::Crypto OpenGL::GL Threads::Threads ${CMAKE_DL_LIBS})
 
-install(TARGETS twitch-viewer RUNTIME DESTINATION bin)
+if(WIN32)
+  # WIN32 above: a GUI program, no console window. Icon and version info come from the resource file.
+  configure_file(packaging/windows/twitch-viewer.rc.in ${CMAKE_BINARY_DIR}/twitch-viewer.rc @ONLY)
+  target_sources(twitch-viewer PRIVATE ${CMAKE_BINARY_DIR}/twitch-viewer.rc)
+  target_compile_definitions(twitch-viewer PRIVATE _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_link_libraries(twitch-viewer PRIVATE ws2_32 crypt32 shell32)
+endif()
+
+if(APPLE)
+  # Room in the program's header for the longer library paths the bundling step writes.
+  target_link_options(twitch-viewer PRIVATE -Wl,-headerpad_max_install_names)
+  set(TV_ICNS ${CMAKE_SOURCE_DIR}/packaging/macos/twitch-viewer.icns)
+  target_sources(twitch-viewer PRIVATE ${TV_ICNS})
+  set_source_files_properties(${TV_ICNS} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+  set_target_properties(twitch-viewer PROPERTIES
+    OUTPUT_NAME "Twitch Viewer"
+    MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/packaging/macos/Info.plist.in
+    MACOSX_BUNDLE_BUNDLE_NAME "Twitch Viewer"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.txj-xyz.twitch-viewer"
+    MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+    MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
+    MACOSX_BUNDLE_ICON_FILE twitch-viewer.icns)
+endif()
 
 target_compile_definitions(twitch-viewer PRIVATE TV_VERSION="${PROJECT_VERSION}")
 
 include(GNUInstallDirs)
-install(TARGETS twitch-viewer RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES packaging/twitch-viewer.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
-install(FILES packaging/twitch-viewer.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
-install(FILES packaging/twitch-viewer.png DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps)
+install(TARGETS twitch-viewer RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} BUNDLE DESTINATION .)
+if(NOT WIN32 AND NOT APPLE)
+  install(FILES packaging/twitch-viewer.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+  install(FILES packaging/twitch-viewer.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+  install(FILES packaging/twitch-viewer.png DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps)
+endif()

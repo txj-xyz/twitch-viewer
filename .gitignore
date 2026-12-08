@@ -12,3 +12,7 @@ packaging/arch/pkg/
 
 # AppImage build
 *.AppImage
+dist/
+*.dmg
+*-windows-x64.zip
+*-setup.exe

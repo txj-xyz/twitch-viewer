@@ -3,12 +3,22 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <spawn.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
 #include <thread>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+#else
+#include <spawn.h>
+#include <sys/wait.h>
 extern char** environ;
+#endif
 
 std::string to_lower(std::string_view s) {
     std::string r(s);
@@ -55,30 +65,84 @@ double now_seconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
+std::filesystem::path fs_path(const std::string& utf8) {
+    return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
+}
+
+static std::string path_utf8(const std::filesystem::path& p) {
+    std::u8string s = p.u8string();
+    return std::string(s.begin(), s.end());
+}
+
 void open_url(const std::string& url) {
     if (url.empty()) return;
+#if defined(_WIN32)
+    std::wstring w = fs_path(url).wstring();
+    std::thread([w] { ShellExecuteW(nullptr, L"open", w.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }).detach();
+#else
+#if defined(__APPLE__)
+    static const char* opener = "open";
+#else
+    static const char* opener = "xdg-open";
+#endif
     std::thread([url] {
         pid_t pid;
-        const char* argv[] = {"xdg-open", url.c_str(), nullptr};
-        if (posix_spawnp(&pid, "xdg-open", nullptr, nullptr, const_cast<char* const*>(argv), environ) == 0) {
+        const char* argv[] = {opener, url.c_str(), nullptr};
+        if (posix_spawnp(&pid, opener, nullptr, nullptr, const_cast<char* const*>(argv), environ) == 0) {
             int status;
             waitpid(pid, &status, 0);
         }
     }).detach();
+#endif
 }
 
 std::string config_dir() {
-    std::string base;
+    namespace fs = std::filesystem;
+    fs::path base;
+#if defined(_WIN32)
+    if (const wchar_t* a = _wgetenv(L"APPDATA"); a && *a) base = a;
+#elif defined(__APPLE__)
+    if (const char* h = std::getenv("HOME"); h && *h) base = fs::path(h) / "Library" / "Application Support";
+#else
     if (const char* x = std::getenv("XDG_CONFIG_HOME"); x && *x)
         base = x;
-    else if (const char* h = std::getenv("HOME"))
-        base = std::string(h) + "/.config";
-    else
-        base = ".";
-    std::string dir = base + "/twitch-viewer";
-    mkdir(base.c_str(), 0755);
-    mkdir(dir.c_str(), 0700);
-    return dir;
+    else if (const char* h = std::getenv("HOME"); h && *h)
+        base = fs::path(h) / ".config";
+#endif
+    if (base.empty()) base = ".";
+    fs::path dir = base / "twitch-viewer";
+    std::error_code ec;
+    if (fs::create_directories(dir, ec))  // new: only the user may read it (it will hold the login token)
+        fs::permissions(dir, fs::perms::owner_all, ec);
+    return path_utf8(dir);
+}
+
+time_t utc_mktime(tm* t) {
+#if defined(_WIN32)
+    return _mkgmtime(t);
+#else
+    return timegm(t);
+#endif
+}
+
+tm utc_time(time_t t) {
+    tm out{};
+#if defined(_WIN32)
+    gmtime_s(&out, &t);
+#else
+    gmtime_r(&t, &out);
+#endif
+    return out;
+}
+
+tm local_time(time_t t) {
+    tm out{};
+#if defined(_WIN32)
+    localtime_s(&out, &t);
+#else
+    localtime_r(&t, &out);
+#endif
+    return out;
 }
 
 int utf8_len(unsigned char c) {
@@ -161,13 +225,18 @@ const char* system_ca_bundle() {
             "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",  // Fedora, RHEL
             "/etc/ssl/ca-bundle.pem",                             // openSUSE
             "/var/lib/ca-certificates/ca-bundle.pem",             // openSUSE
-            "/etc/ssl/cert.pem",                                  // Alpine, Void
+            "/etc/ssl/cert.pem",                                  // macOS, Alpine, Void
         };
+#if defined(_WIN32)
+        (void)paths;
+        return (const char*)nullptr;
+#else
         for (const char* p : paths) {
-            struct stat st;
-            if (stat(p, &st) == 0 && st.st_size > 0) return p;
+            std::error_code ec;
+            if (std::filesystem::file_size(p, ec) > 0 && !ec) return p;
         }
         return (const char*)nullptr;
+#endif
     }();
     return found;
 }

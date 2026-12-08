@@ -1,16 +1,11 @@
 #include "hls_proxy.hpp"
 
 #include <algorithm>
-#include <arpa/inet.h>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <ctime>
 #include <future>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include "http.hpp"
 #include "twitch.hpp"
@@ -57,13 +52,12 @@ double parse_iso8601(const std::string& s) {
     t.tm_hour = h;
     t.tm_min = m;
     t.tm_sec = 0;
-    return double(timegm(&t)) + sec;
+    return double(utc_mktime(&t)) + sec;
 }
 
 std::string format_iso8601(double t) {
     time_t whole = time_t(t);
-    tm g;
-    gmtime_r(&whole, &g);
+    tm g = utc_time(whole);
     char buf[64];
     int ms = int(std::lround((t - double(whole)) * 1000)) % 1000;
     snprintf(buf, sizeof buf, "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", g.tm_year + 1900, g.tm_mon + 1, g.tm_mday,
@@ -89,10 +83,10 @@ std::string attr(const std::string& line, const char* key) {
     return line.substr(p, e == std::string::npos ? std::string::npos : e - p);
 }
 
-bool send_all(int fd, const std::string& data) {
+bool send_all(sock_t fd, const std::string& data) {
     size_t off = 0;
     while (off < data.size()) {
-        ssize_t n = ::send(fd, data.data() + off, data.size() - off, MSG_NOSIGNAL);
+        long n = sock_send(fd, data.data() + off, data.size() - off);
         if (n <= 0) return false;
         off += size_t(n);
     }
@@ -104,21 +98,19 @@ bool send_all(int fd, const std::string& data) {
 // ---------------------------------------------------------------- server
 
 bool HlsProxy::start(std::string& err) {
-    listen_fd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (listen_fd_ < 0) {
-        err = strerror(errno);
+    listen_fd_ = sock_open(AF_INET, SOCK_STREAM, 0);
+    if (listen_fd_ == kNoSocket) {
+        err = sock_error();
         return false;
     }
-    int one = 1;
-    setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     a.sin_port = 0;  // any free port
     if (::bind(listen_fd_, reinterpret_cast<sockaddr*>(&a), sizeof a) < 0 || ::listen(listen_fd_, 16) < 0) {
-        err = strerror(errno);
-        ::close(listen_fd_);
-        listen_fd_ = -1;
+        err = sock_error();
+        sock_close(listen_fd_);
+        listen_fd_ = kNoSocket;
         return false;
     }
     socklen_t len = sizeof a;
@@ -134,8 +126,8 @@ void HlsProxy::stop() {
     if (thread_.joinable()) thread_.join();
     // Request threads are detached; wait (briefly) for them to notice stop_ / aborted HTTP.
     for (int i = 0; i < 100 && active_ > 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    if (listen_fd_ >= 0) ::close(listen_fd_);
-    listen_fd_ = -1;
+    if (listen_fd_ != kNoSocket) sock_close(listen_fd_);
+    listen_fd_ = kNoSocket;
 }
 
 std::string HlsProxy::set_stream(int slot, const std::string& login, const std::string& group,
@@ -166,25 +158,24 @@ HlsProxy::Status HlsProxy::status(int slot) const {
 void HlsProxy::loop() {
     while (!stop_) {
         pollfd p{listen_fd_, POLLIN, 0};
-        if (::poll(&p, 1, 200) <= 0) continue;
-        int c = ::accept4(listen_fd_, nullptr, nullptr, SOCK_CLOEXEC);
-        if (c < 0) continue;
+        if (sock_poll(&p, 1, 200) <= 0) continue;
+        sock_t c = sock_accept(listen_fd_);
+        if (c == kNoSocket) continue;
         active_++;
         std::thread([this, c] {
             handle(c);
-            ::close(c);
+            sock_close(c);
             active_--;
         }).detach();
     }
 }
 
-void HlsProxy::handle(int fd) {
-    timeval tv{3, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+void HlsProxy::handle(sock_t fd) {
+    sock_set_timeout(fd, 3000);
     std::string req;
     char buf[2048];
     while (req.find("\r\n\r\n") == std::string::npos && req.size() < 16384) {
-        ssize_t n = ::recv(fd, buf, sizeof buf, 0);
+        long n = sock_recv(fd, buf, sizeof buf);
         if (n <= 0) return;
         req.append(buf, size_t(n));
     }

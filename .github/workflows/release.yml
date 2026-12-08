@@ -89,10 +89,89 @@ jobs:
           path: twitch-viewer-*.pkg.tar.zst
           if-no-files-found: error
 
+  windows:
+    name: Windows
+    needs: version
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-glfw mingw-w64-ucrt-x86_64-mpv
+            mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-libwebp mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-freetype
+      - id: build
+        name: Build
+        run: echo "dir=$(cygpath -w "$(packaging/windows/build-windows.sh ${{ needs.version.outputs.version }})")" >> "$GITHUB_OUTPUT"
+      - name: Smoke test (without MSYS2 on PATH, like a user's PC)
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $out = & "${{ steps.build.outputs.dir }}\twitch-viewer.exe" --version | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "twitch-viewer.exe exited with $LASTEXITCODE (a DLL missing?)" }
+          if ($out -notmatch "twitch-viewer") { throw "unexpected output: $out" }
+          $out
+      - name: Zip (portable)
+        shell: pwsh
+        run: Compress-Archive -Path "${{ steps.build.outputs.dir }}" -DestinationPath "twitch-viewer-${{ needs.version.outputs.version }}-windows-x64.zip"
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DAppVersion=${{ needs.version.outputs.version }}" "/DBuildDir=${{ steps.build.outputs.dir }}" "/DOutputDir=$PWD" packaging\windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+      - uses: actions/upload-artifact@v5
+        with:
+          name: windows
+          path: |
+            twitch-viewer-*-windows-x64.zip
+            twitch-viewer-*-windows-x64-setup.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS (${{ matrix.arch }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - name: Install dependencies
+        env:
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+        run: brew install cmake pkgconf glfw mpv webp freetype openssl@3
+      - name: Build app and disk image
+        run: packaging/macos/build-macos.sh "${{ needs.version.outputs.version }}"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: macos-${{ matrix.arch }}
+          path: twitch-viewer-*-macos-*.dmg
+          if-no-files-found: error
+
   publish:
     name: Publish release
     if: github.ref_type == 'tag'
-    needs: [version, appimage, arch]
+    needs: [version, appimage, arch, windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -117,9 +196,16 @@ jobs:
 
           | File | For |
           |---|---|
+          | \`twitch-viewer-$version-windows-x64-setup.exe\` | Windows 10/11: installer (Start menu entry, uninstaller). |
+          | \`twitch-viewer-$version-windows-x64.zip\` | Windows 10/11: portable, unzip and run \`twitch-viewer.exe\`. |
+          | \`twitch-viewer-$version-macos-arm64.dmg\` | macOS 14+ on Apple Silicon (M1 and newer). |
+          | \`twitch-viewer-$version-macos-x86_64.dmg\` | macOS 15+ on Intel Macs. |
           | \`twitch-viewer-$version-x86_64.AppImage\` | Most Linux distros (glibc 2.39+: Ubuntu 24.04, Fedora 40, Debian 13, Arch, ...). \`chmod +x\` it and run it. |
           | \`twitch-viewer-$version-1-x86_64.pkg.tar.zst\` | Arch Linux and derivatives: \`sudo pacman -U twitch-viewer-$version-1-x86_64.pkg.tar.zst\` |
           | \`SHA256SUMS.txt\` | Checksums: \`sha256sum -c SHA256SUMS.txt --ignore-missing\` |
+
+          The Windows and macOS builds are not signed by a paid developer certificate, so the first launch shows a warning:
+          on Windows click **More info → Run anyway**; on macOS open **System Settings → Privacy & Security** and click **Open Anyway**.
           EOF
           cat notes.md
       - uses: softprops/action-gh-release@v2
@@ -127,6 +213,9 @@ jobs:
           name: Twitch Viewer ${{ needs.version.outputs.version }}
           body_path: notes.md
           files: |
+            dist/*-setup.exe
+            dist/*.zip
+            dist/*.dmg
             dist/*.AppImage
             dist/*.pkg.tar.zst
             dist/SHA256SUMS.txt

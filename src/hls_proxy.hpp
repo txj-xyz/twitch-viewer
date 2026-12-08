@@ -3,6 +3,8 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+
+#include "net.hpp"
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -90,7 +92,7 @@ private:
     };
 
     void loop();
-    void handle(int fd);
+    void handle(sock_t fd);
     std::string playlist_for(int slot, int gen, bool& found);
     void refresh(Slot& s);
     bool fetch_backup(State& st, Playlist& out, std::string& type, std::string& name, std::string& report);
@@ -99,7 +101,7 @@ private:
     static Backup resolve_backup(const std::string& login, const std::string& group, const char* type,
                                  const char* platform);
 
-    int listen_fd_ = -1;
+    sock_t listen_fd_ = kNoSocket;
     int port_ = 0;
     std::thread thread_;
     std::atomic<bool> stop_{false};

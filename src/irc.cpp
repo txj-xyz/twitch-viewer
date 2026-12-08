@@ -1,21 +1,38 @@
 #include "irc.hpp"
+#include "net.hpp"
 #include "util.hpp"
 
 #include <algorithm>
-#include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <fcntl.h>
-#include <netdb.h>
-#include <poll.h>
 #include <random>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <openssl/err.h>
 #include <openssl/ssl.h>
+#if defined(_WIN32)
+#include <wincrypt.h>  // after OpenSSL: it defines macros that clash with OpenSSL type names
+#endif
 
 namespace {
+
+// Windows has no CA bundle file: trust what is in the system's root certificate store.
+void load_os_root_certs(SSL_CTX* ctx) {
+#if defined(_WIN32)
+    HCERTSTORE store = CertOpenSystemStoreW(0, L"ROOT");
+    if (!store) return;
+    X509_STORE* xs = SSL_CTX_get_cert_store(ctx);
+    for (PCCERT_CONTEXT c = nullptr; (c = CertEnumCertificatesInStore(store, c)) != nullptr;) {
+        const unsigned char* p = c->pbCertEncoded;
+        if (X509* x = d2i_X509(nullptr, &p, long(c->cbCertEncoded))) {
+            X509_STORE_add_cert(xs, x);
+            X509_free(x);
+        }
+    }
+    CertCloseStore(store, 0);
+#else
+    (void)ctx;
+#endif
+}
 
 std::string unescape_tag(std::string_view v) {
     std::string out;
@@ -49,27 +66,27 @@ public:
             return false;
         }
         for (addrinfo* ai = res; ai; ai = ai->ai_next) {
-            fd_ = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol);
-            if (fd_ < 0) continue;
-            timeval tv{10, 0};
-            setsockopt(fd_, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-            setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-            if (::connect(fd_, ai->ai_addr, ai->ai_addrlen) == 0) break;
-            ::close(fd_);
-            fd_ = -1;
+            fd_ = sock_open(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+            if (fd_ == kNoSocket) continue;
+            sock_set_timeout(fd_, 10000);
+            if (::connect(fd_, ai->ai_addr, int(ai->ai_addrlen)) == 0) break;
+            err = sock_error();
+            sock_close(fd_);
+            fd_ = kNoSocket;
         }
         freeaddrinfo(res);
-        if (fd_ < 0) {
-            err = std::string("connect failed: ") + strerror(errno);
+        if (fd_ == kNoSocket) {
+            err = "connect failed: " + (err.empty() ? sock_error() : err);
             return false;
         }
 
         ctx_ = SSL_CTX_new(TLS_client_method());
         SSL_CTX_set_default_verify_paths(ctx_);
         if (const char* ca = system_ca_bundle()) SSL_CTX_load_verify_locations(ctx_, ca, nullptr);
+        load_os_root_certs(ctx_);
         SSL_CTX_set_verify(ctx_, SSL_VERIFY_PEER, nullptr);
         ssl_ = SSL_new(ctx_);
-        SSL_set_fd(ssl_, fd_);
+        SSL_set_fd(ssl_, int(fd_));
         SSL_set_tlsext_host_name(ssl_, host);
 #if OPENSSL_VERSION_MAJOR >= 4
         SSL_set1_dnsname(ssl_, host);
@@ -82,7 +99,7 @@ public:
             err = std::string("TLS handshake failed: ") + buf;
             return false;
         }
-        fcntl(fd_, F_SETFL, fcntl(fd_, F_GETFL) | O_NONBLOCK);
+        sock_set_nonblocking(fd_);
         return true;
     }
 
@@ -95,9 +112,9 @@ public:
             SSL_CTX_free(ctx_);
             ctx_ = nullptr;
         }
-        if (fd_ >= 0) {
-            ::close(fd_);
-            fd_ = -1;
+        if (fd_ != kNoSocket) {
+            sock_close(fd_);
+            fd_ = kNoSocket;
         }
     }
 
@@ -113,7 +130,7 @@ public:
             int e = SSL_get_error(ssl_, n);
             if (e == SSL_ERROR_WANT_WRITE || e == SSL_ERROR_WANT_READ) {
                 pollfd p{fd_, short(e == SSL_ERROR_WANT_WRITE ? POLLOUT : POLLIN), 0};
-                if (::poll(&p, 1, 5000) <= 0) return false;
+                if (sock_poll(&p, 1, 5000) <= 0) return false;
                 continue;
             }
             return false;
@@ -125,8 +142,8 @@ public:
     int read_some(char* buf, int len, int timeout_ms) {
         if (SSL_pending(ssl_) == 0) {
             pollfd p{fd_, POLLIN, 0};
-            int r = ::poll(&p, 1, timeout_ms);
-            if (r < 0) return errno == EINTR ? 0 : -1;
+            int r = sock_poll(&p, 1, timeout_ms);
+            if (r < 0) return sock_interrupted() ? 0 : -1;
             if (r == 0) return 0;
         }
         int n = SSL_read(ssl_, buf, len);
@@ -137,7 +154,7 @@ public:
     }
 
 private:
-    int fd_ = -1;
+    sock_t fd_ = kNoSocket;
     SSL_CTX* ctx_ = nullptr;
     SSL* ssl_ = nullptr;
 };

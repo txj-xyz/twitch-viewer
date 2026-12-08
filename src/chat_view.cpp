@@ -28,8 +28,7 @@ time_t parse_ts(const std::string& ms_tag) {
 }
 
 std::string format_ts(time_t t, int fmt) {
-    tm lt;
-    localtime_r(&t, &lt);
+    tm lt = local_time(t);
     char buf[24];
     strftime(buf, sizeof buf, fmt == 1 ? "%H:%M:%S" : fmt == 2 ? "%I:%M %p" : "%H:%M", &lt);
     return buf;

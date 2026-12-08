@@ -51,6 +51,9 @@ HttpResponse http_do(const HttpRequest& r) {
 
     curl_easy_setopt(h, CURLOPT_URL, r.url.c_str());
     if (const char* ca = system_ca_bundle()) curl_easy_setopt(h, CURLOPT_CAINFO, ca);
+#if defined(_WIN32)
+    curl_easy_setopt(h, CURLOPT_SSL_OPTIONS, long(CURLSSLOPT_NATIVE_CA));  // Windows certificate store
+#endif
     curl_easy_setopt(h, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(h, CURLOPT_MAXREDIRS, 5L);
     curl_easy_setopt(h, CURLOPT_NOSIGNAL, 1L);
