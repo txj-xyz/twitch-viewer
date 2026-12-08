@@ -1,6 +1,6 @@
 # Built locally by ../../install.sh, and by .github/workflows/release.yml for releases.
 pkgname=twitch-viewer
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Lightweight Twitch player with chat, 7TV/BTTV/FFZ emotes and ad blocking'
 arch=('x86_64')

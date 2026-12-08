@@ -4,11 +4,11 @@
 
 # Twitch Viewer
 
-**A fast, native Twitch player for Linux.** Video and chat side by side, several streams at once, and ads handled for you, with no browser needed.
+**A fast, native Twitch player for Windows, macOS and Linux.** Video and chat side by side, several streams at once, and ads handled for you, with no browser needed.
 
 [![CI](https://github.com/txj-xyz/twitch-viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/txj-xyz/twitch-viewer/actions/workflows/ci.yml)
 [![Release](https://github.com/txj-xyz/twitch-viewer/actions/workflows/release.yml/badge.svg)](https://github.com/txj-xyz/twitch-viewer/releases/latest)
-![Platform: Linux](https://img.shields.io/badge/platform-Linux-9146FF)
+![Platforms: Windows, macOS, Linux](https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-9146FF)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
 [**Download**](https://github.com/txj-xyz/twitch-viewer/releases/latest) · [Features](#features) · [Install](#install) · [Ad blocking](#ad-blocking) · [Build from source](#build-from-source)
@@ -52,7 +52,23 @@
 
 Grab the latest files from the [**Releases page**](https://github.com/txj-xyz/twitch-viewer/releases/latest).
 
-### AppImage (any recent distro)
+| System | Download |
+|---|---|
+| Windows 10/11 | `…-windows-x64-setup.exe` (installer) or `…-windows-x64.zip` (portable) |
+| macOS 15+ | `…-macos-arm64.dmg` (Apple Silicon, M1 and newer) or `…-macos-x86_64.dmg` (Intel) |
+| Linux | `…-x86_64.AppImage` (any recent distro) or `…-x86_64.pkg.tar.zst` (Arch) |
+
+### Windows
+
+Run the installer. It installs for your user only (no administrator rights needed) and adds Twitch Viewer to the Start menu; uninstall it from **Settings → Apps**. The zip is the same program without an installer: unzip it anywhere and run `twitch-viewer.exe`, keeping the `.dll` files next to it.
+
+The program isn't signed with a paid code-signing certificate, so Windows SmartScreen warns about it the first time: click **More info → Run anyway**.
+
+### macOS
+
+Open the `.dmg` and drag **Twitch Viewer** to **Applications**. The app isn't notarized by Apple, so the first launch is blocked: open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** (or run `xattr -dr com.apple.quarantine "/Applications/Twitch Viewer.app"` once).
+
+### Linux: AppImage (any recent distro)
 
 One file with everything inside. It needs glibc 2.39 or newer: Ubuntu 24.04, Fedora 40, Debian 13, Arch and newer.
 
@@ -63,7 +79,7 @@ chmod +x twitch-viewer-*-x86_64.AppImage
 
 If it complains about FUSE, install `libfuse2` (Ubuntu: `sudo apt install libfuse2t64`) or run it with `--appimage-extract-and-run`. To get a menu entry, use an AppImage manager such as [Gear Lever](https://flathub.org/apps/it.mijorus.gearlever) or [AppImageLauncher](https://github.com/TheAssassin/AppImageLauncher).
 
-### Arch Linux, CachyOS, Manjaro, EndeavourOS
+### Linux: Arch, CachyOS, Manjaro, EndeavourOS
 
 ```sh
 sudo pacman -U twitch-viewer-*-x86_64.pkg.tar.zst
@@ -122,11 +138,13 @@ A purple badge on the video shows when an ad is being blocked and which quality 
 
 Dependencies:
 
-| Distro | Command |
+| System | Command |
 |---|---|
 | Arch | `sudo pacman -S --needed base-devel cmake glfw mpv curl libwebp openssl freetype2 fontconfig` |
 | Fedora | `sudo dnf install gcc-c++ cmake glfw-devel mpv-libs-devel libcurl-devel libwebp-devel openssl-devel freetype-devel fontconfig-devel` (mpv from RPM Fusion) |
 | Debian / Ubuntu | `sudo apt install build-essential cmake pkg-config libmpv-dev libcurl4-openssl-dev libwebp-dev libssl-dev libfreetype-dev libfontconfig-dev` plus **GLFW 3.4** (24.04 ships 3.3; build it from [source](https://www.glfw.org/)) |
+| macOS | `brew install cmake pkgconf glfw mpv webp freetype openssl@3`, then use `packaging/macos/build-macos.sh` (it sets up pkg-config for Homebrew and makes the `.app` and `.dmg`) |
+| Windows | In an [MSYS2](https://www.msys2.org/) **UCRT64** shell: `pacman -S --needed git mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,glfw,mpv,curl,libwebp,openssl,freetype}`, then `packaging/windows/build-windows.sh` makes a folder with the program and its DLLs |
 
 ```sh
 git clone --recursive https://github.com/txj-xyz/twitch-viewer.git
@@ -138,20 +156,22 @@ cmake --build build -j
 
 On Arch, `./install.sh` does all of this and installs the result as a pacman package (`./install.sh --uninstall` removes it). On other distros it installs under `/usr/local`, once the dependencies above are in place. nlohmann/json and stb_image are included in `third_party/`; Dear ImGui is a git submodule (hence `--recursive`; in an existing clone run `git submodule update --init`).
 
-Making a release: bump the version in `CMakeLists.txt`, add a section to `CHANGELOG.md`, then push a tag such as `v0.2.0`. GitHub Actions builds the AppImage and Arch package and publishes the release. Testing hooks for development are listed in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+Making a release: bump the version in `CMakeLists.txt`, add a section to `CHANGELOG.md`, then push a tag such as `v0.2.0`. GitHub Actions builds the Windows installer and zip, both macOS disk images, the AppImage and the Arch package, and publishes the release. Testing hooks for development are listed in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## Privacy
 
-- Settings, favorites and your login token live in `~/.config/twitch-viewer/config.json`, readable only by you. Nothing is sent anywhere else.
+- Settings, favorites and your login token live in `config.json` in your settings folder, readable only by you: `%APPDATA%\twitch-viewer` on Windows, `~/Library/Application Support/twitch-viewer` on macOS, `~/.config/twitch-viewer` on Linux. The **Open config folder** button at the bottom of Settings opens it. Nothing is sent anywhere else.
 - The app talks to Twitch (video, chat, channel info) and to 7TV, BetterTTV and FrankerFaceZ for emotes and badges. Emoji images come from the jsDelivr CDN.
 
 ## FAQ
 
 **Why is the video a few seconds behind the browser?** The app uses normal HLS rather than the browser's low-latency mode. Press **Reload** to jump back to live.
 
-**Hardware decoding isn't used.** Check **Settings → Video → Hardware decoding**. In the AppImage, VA-API uses your system's drivers when it can find them. The Arch package always uses your system's mpv.
+**Hardware decoding isn't used.** Check **Settings → Video → Hardware decoding**. `auto-safe` picks D3D11 on Windows, VideoToolbox on macOS and VA-API/NVDEC on Linux. In the AppImage, VA-API uses your system's drivers when it can find them. The Arch package always uses your system's mpv.
 
-**Windows or macOS?** Not yet. The libraries all work there, but the networking and packaging code is Linux-only for now.
+**Everything is tiny on Windows.** The first start matches your display scaling (125%, 150%, ...). Change it any time with **Settings → General → UI scale**.
+
+**Why is the Windows download so big?** It carries mpv and FFmpeg with all their codecs, so nothing else needs to be installed.
 
 ## Credits
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0
+
+Windows and macOS support.
+
+- **Windows 10/11:** an installer (per-user, no administrator rights, Start menu entry and uninstaller) and a portable zip. Settings are kept in `%APPDATA%\twitch-viewer`, and the UI starts at your display scaling.
+- **macOS 15+:** disk images for Apple Silicon and Intel Macs, with everything the app needs inside. Settings are kept in `~/Library/Application Support/twitch-viewer`.
+- Hardware decoding choices for each system (D3D11 on Windows, VideoToolbox on macOS, VA-API/NVDEC on Linux).
+- The Windows and macOS builds use the system's trusted certificates, its fonts, and its default browser for links and sign-in.
+- Linux is unchanged: AppImage and Arch package as before.
+
+The macOS app is new and has only been checked to bundle and start on GitHub's build machines, which have no GPU to open a window with. If something doesn't work on your Mac, please [open an issue](https://github.com/txj-xyz/twitch-viewer/issues).
+
 ## 0.1.0
 
 First public release.

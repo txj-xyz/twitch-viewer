@@ -129,17 +129,6 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: 1
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
         run: brew install cmake pkgconf glfw mpv webp freetype openssl@3
+      # No end-to-end test here: GitHub's macOS VMs have no GPU, and macOS only offers OpenGL with one.
       - name: Build app and disk image
         run: packaging/macos/build-macos.sh ci
-      - name: End-to-end test (plays a test stream, joins a chat, takes screenshots)
-        # GitHub's macOS VMs may have no GPU, and macOS offers OpenGL only with one.
-        continue-on-error: true
-        run: |
-          hdiutil attach twitch-viewer-ci-macos-*.dmg -mountpoint /tmp/tv -nobrowse
-          python3 tools/ci-screenshot.py --app "/tmp/tv/Twitch Viewer.app/Contents/MacOS/Twitch Viewer" --out shots
-      - uses: actions/upload-artifact@v5
-        if: always()
-        with:
-          name: screenshots-macos-${{ matrix.arch }}
-          path: shots
-          if-no-files-found: ignore
