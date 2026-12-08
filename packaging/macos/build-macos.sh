@@ -11,6 +11,14 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 ARCH=$(uname -m)
 cd "$ROOT"
 
+# mpv's pkg-config file needs some of Homebrew's "keg-only" libraries (libarchive, ...), which are not on
+# pkg-config's default path. Add them all, except curl: the app uses macOS's own libcurl.
+for pc in "$(brew --prefix)"/opt/*/lib/pkgconfig; do
+  case "$pc" in */opt/curl/*) continue ;; esac
+  PKG_CONFIG_PATH="${PKG_CONFIG_PATH:+$PKG_CONFIG_PATH:}$pc"
+done
+export PKG_CONFIG_PATH
+
 cmake -S . -B build-macos -DCMAKE_BUILD_TYPE=Release -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
 cmake --build build-macos -j"$(sysctl -n hw.ncpu)"
 
