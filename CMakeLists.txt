@@ -16,6 +16,18 @@ if(NOT WIN32 AND NOT APPLE)
   list(APPEND TV_PKG_DEPS fontconfig)  # font lookup; Windows and macOS use fixed system font paths
 endif()
 pkg_check_modules(DEPS REQUIRED IMPORTED_TARGET ${TV_PKG_DEPS})
+# MSYS2's pkg-config reports some folders MSYS-style (/ucrt64/include), which the native CMake can't use;
+# those are the compiler's default folders anyway, so keep only the ones that exist.
+get_target_property(_tv_inc PkgConfig::DEPS INTERFACE_INCLUDE_DIRECTORIES)
+if(_tv_inc)
+  set(_tv_keep)
+  foreach(_d IN LISTS _tv_inc)
+    if(EXISTS "${_d}")
+      list(APPEND _tv_keep "${_d}")
+    endif()
+  endforeach()
+  set_target_properties(PkgConfig::DEPS PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "${_tv_keep}")
+endif()
 find_package(CURL REQUIRED)     # on macOS: the system libcurl, which uses the system's certificates
 find_package(OpenSSL REQUIRED)  # chat (IRC over TLS)
 set(OpenGL_GL_PREFERENCE GLVND)

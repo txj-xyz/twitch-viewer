@@ -77,7 +77,9 @@ jobs:
             mingw-w64-ucrt-x86_64-freetype
       - id: build
         name: Build
-        run: echo "dir=$(cygpath -w "$(packaging/windows/build-windows.sh ci)")" >> "$GITHUB_OUTPUT"
+        run: |
+          dir=$(packaging/windows/build-windows.sh ci)
+          echo "dir=$(cygpath -w "$dir")" >> "$GITHUB_OUTPUT"
       - name: Smoke test (without MSYS2 on PATH, like a user's PC)
         shell: pwsh
         run: |
@@ -89,7 +91,7 @@ jobs:
 
   macos:
     name: Build (macOS, Apple Silicon)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
