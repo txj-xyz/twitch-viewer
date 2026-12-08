@@ -32,6 +32,7 @@ cmake -S "$ROOT" -B app-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=
 cmake --build app-build -j"$(nproc)"
 # A fresh AppDir for every run, so nothing from an earlier build ends up in the AppImage.
 APPDIR=$(mktemp -d "$WORK/AppDir.XXXXXX")
+chmod 755 "$APPDIR"  # mktemp makes it private; AppImages must be readable by every user
 DESTDIR="$APPDIR" cmake --install app-build
 mkdir -p "$APPDIR/apprun-hooks"
 cp "$ROOT/packaging/appimage/apprun-hook.sh" "$APPDIR/apprun-hooks/"
@@ -48,7 +49,7 @@ export APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 LINUXDEPLOY_OUTPUT_VERSION="$VERSI
 ./linuxdeploy --appdir "$APPDIR" \
   --executable "$APPDIR/usr/bin/twitch-viewer" \
   --desktop-file "$APPDIR/usr/share/applications/twitch-viewer.desktop" \
-  --icon-file "$APPDIR/usr/share/icons/hicolor/scalable/apps/twitch-viewer.svg" \
+  --icon-file "$APPDIR/usr/share/icons/hicolor/256x256/apps/twitch-viewer.png" \
   --output appimage
 echo "::endgroup::"
 
