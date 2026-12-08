@@ -8,6 +8,7 @@ url='https://github.com/txj-xyz/twitch-viewer'
 license=('MIT')
 depends=('glfw' 'mpv' 'curl' 'libwebp' 'openssl' 'freetype2' 'fontconfig' 'libglvnd')
 makedepends=('cmake' 'pkgconf')
+options=('!debug')
 # Local builds: run ./make-tarball.sh first.
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')
