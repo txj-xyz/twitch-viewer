@@ -67,14 +67,16 @@ jobs:
         with:
           submodules: true
       - uses: msys2/setup-msys2@v2
+        id: msys2
         with:
           msystem: UCRT64
           update: true
+          # mesa: software OpenGL for the end-to-end test only (the runner has no GPU); it is not shipped.
           install: >-
             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-glfw mingw-w64-ucrt-x86_64-mpv
             mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-libwebp mingw-w64-ucrt-x86_64-openssl
-            mingw-w64-ucrt-x86_64-freetype
+            mingw-w64-ucrt-x86_64-freetype mingw-w64-ucrt-x86_64-mesa
       - id: build
         name: Build
         run: |
@@ -88,6 +90,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "twitch-viewer.exe exited with $LASTEXITCODE (a DLL missing?)" }
           if ($out -notmatch "twitch-viewer") { throw "unexpected output: $out" }
           $out
+      - name: End-to-end test (plays a test stream, joins a chat, takes screenshots)
+        shell: pwsh
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          $msys = "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin"
+          $test = "$env:RUNNER_TEMP\tv-test"
+          Copy-Item -Recurse "${{ steps.build.outputs.dir }}" $test
+          Copy-Item "$msys\opengl32.dll" $test  # Mesa instead of the runner's OpenGL 1.1
+          $env:PATH = "$env:PATH;$msys"
+          python tools/ci-screenshot.py --app "$test\twitch-viewer.exe" --ffmpeg "$msys\ffmpeg.exe" --out shots
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: screenshots-windows
+          path: shots
+          if-no-files-found: ignore
 
   macos:
     name: Build (macOS, Apple Silicon)
@@ -104,3 +123,13 @@ jobs:
         run: brew install cmake pkgconf glfw mpv webp freetype openssl@3
       - name: Build app and disk image
         run: packaging/macos/build-macos.sh ci
+      - name: End-to-end test (plays a test stream, joins a chat, takes screenshots)
+        run: |
+          hdiutil attach twitch-viewer-ci-macos-*.dmg -mountpoint /tmp/tv -nobrowse
+          python3 tools/ci-screenshot.py --app "/tmp/tv/Twitch Viewer.app/Contents/MacOS/Twitch Viewer" --out shots
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: screenshots-macos
+          path: shots
+          if-no-files-found: ignore
