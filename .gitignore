@@ -1,0 +1,14 @@
+# build output
+build/
+build-*/
+compile_commands.json
+.cache/
+
+# Arch package build (packaging/arch/make-tarball.sh + makepkg)
+packaging/arch/*.tar.gz
+packaging/arch/*.pkg.tar.*
+packaging/arch/src/
+packaging/arch/pkg/
+
+# AppImage build
+*.AppImage

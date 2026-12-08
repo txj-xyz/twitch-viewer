@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Twitch Viewer: a video screen that doubles as a chat bubble, in Twitch purple -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="#9146FF"/>
+  <!-- screen / speech bubble -->
+  <path d="M13 14h38a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H28l-9 8v-8h-6a4 4 0 0 1-4-4V18a4 4 0 0 1 4-4z" fill="#fff"/>
+  <!-- play button -->
+  <path d="M27 21.5v15l13-7.5z" fill="#9146FF"/>
+  <!-- live dot -->
+  <circle cx="50" cy="19" r="3" fill="#EB0400"/>
+</svg>

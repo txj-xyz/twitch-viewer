@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Twitch Viewer
+Comment=Lightweight Twitch player with chat, 7TV/BTTV/FFZ emotes and ad blocking
+Exec=twitch-viewer
+Icon=twitch-viewer
+Terminal=false
+Categories=AudioVideo;Video;Network;
+StartupWMClass=twitch-viewer

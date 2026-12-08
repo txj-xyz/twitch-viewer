@@ -1,0 +1,133 @@
+name: Release
+
+# Push a tag like v0.1.0 to build the downloads and publish a GitHub release.
+# "Run workflow" (manual) builds the same files as workflow artifacts without publishing anything.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - id: v
+        name: Read version
+        run: |
+          version=$(sed -n 's/^project(twitch-viewer VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [[ -z $version ]]; then echo "::error::no version in CMakeLists.txt"; exit 1; fi
+          if [[ $GITHUB_REF_TYPE == tag && $GITHUB_REF_NAME != "v$version" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match CMakeLists.txt version $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  appimage:
+    name: AppImage
+    needs: version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config file desktop-file-utils \
+            libmpv-dev libcurl4-openssl-dev libwebp-dev libssl-dev libfreetype-dev libfontconfig-dev libgl-dev \
+            libwayland-dev libxkbcommon-dev wayland-protocols libx11-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libxi-dev
+      - name: Build AppImage
+        run: packaging/appimage/build-appimage.sh "${{ needs.version.outputs.version }}"
+      - name: Smoke test
+        run: |
+          chmod +x twitch-viewer-*.AppImage
+          APPIMAGE_EXTRACT_AND_RUN=1 ./twitch-viewer-*.AppImage --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: twitch-viewer-*.AppImage
+          if-no-files-found: error
+
+  arch:
+    name: Arch package
+    needs: version
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install dependencies
+        run: pacman -Syu --noconfirm --needed git cmake pkgconf glfw mpv curl libwebp openssl freetype2 fontconfig libglvnd
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: Build package
+        run: |
+          sed -i "s/^pkgver=.*/pkgver=${{ needs.version.outputs.version }}/" packaging/arch/PKGBUILD
+          packaging/arch/make-tarball.sh
+          useradd -m builder
+          mkdir -p /tmp/pkg
+          cp packaging/arch/PKGBUILD packaging/arch/twitch-viewer-*.tar.gz /tmp/pkg/
+          chown -R builder /tmp/pkg
+          su builder -c "cd /tmp/pkg && makepkg -f --noconfirm"
+          cp /tmp/pkg/twitch-viewer-*.pkg.tar.zst .
+      - name: Smoke test
+        run: |
+          pacman -U --noconfirm twitch-viewer-*.pkg.tar.zst
+          twitch-viewer --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-package
+          path: twitch-viewer-*.pkg.tar.zst
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    if: github.ref_type == 'tag'
+    needs: [version, appimage, arch]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Release notes
+        run: |
+          version=${{ needs.version.outputs.version }}
+          # This version's section of CHANGELOG.md
+          awk -v v="$version" '/^## /{p = ($2 == v)} p' CHANGELOG.md | tail -n +2 > notes.md
+          cat >> notes.md <<EOF
+
+          ## Download
+
+          | File | For |
+          |---|---|
+          | \`twitch-viewer-$version-x86_64.AppImage\` | Most Linux distros (glibc 2.39+: Ubuntu 24.04, Fedora 40, Debian 13, Arch, ...). \`chmod +x\` it and run it. |
+          | \`twitch-viewer-$version-1-x86_64.pkg.tar.zst\` | Arch Linux and derivatives: \`sudo pacman -U twitch-viewer-$version-1-x86_64.pkg.tar.zst\` |
+          | \`SHA256SUMS.txt\` | Checksums: \`sha256sum -c SHA256SUMS.txt --ignore-missing\` |
+          EOF
+          cat notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Twitch Viewer ${{ needs.version.outputs.version }}
+          body_path: notes.md
+          files: |
+            dist/*.AppImage
+            dist/*.pkg.tar.zst
+            dist/SHA256SUMS.txt
+          fail_on_unmatched_files: true
