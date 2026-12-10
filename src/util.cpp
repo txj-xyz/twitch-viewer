@@ -98,6 +98,13 @@ void open_url(const std::string& url) {
 
 std::string config_dir() {
     namespace fs = std::filesystem;
+    // TV_CONFIG_DIR: use this folder as is (tests). Unlike changing XDG_CONFIG_HOME, it doesn't leak into
+    // the browser we open, which would otherwise start with a fresh profile.
+    if (const char* d = std::getenv("TV_CONFIG_DIR"); d && *d) {
+        std::error_code ec;
+        fs::create_directories(fs_path(d), ec);
+        return d;
+    }
     fs::path base;
 #if defined(_WIN32)
     if (const wchar_t* a = _wgetenv(L"APPDATA"); a && *a) base = a;

@@ -230,6 +230,7 @@ int main(int argc, char** argv) {
         if (getenv("TV_DEBUG_CHAT")) app.debug_chat();
         if (const char* f = getenv("TV_DEBUG_IRC")) app.debug_irc(f);
         if (getenv("TV_DEBUG_WINDOWS")) app.debug_windows();
+        if (getenv("TV_DEBUG_SIGNIN")) app.debug_sign_in();
         if (const char* t = getenv("TV_DEBUG_SETTINGS")) app.debug_settings(atoi(t));
         // TV_DEBUG_DUMP=shot%d.ppm TV_DEBUG_DUMP_AFTER=6,12: save the window at those times, then quit.
         const char* dump_path = getenv("TV_DEBUG_DUMP");

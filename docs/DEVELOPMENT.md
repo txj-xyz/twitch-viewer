@@ -12,7 +12,7 @@
 
 ## Testing hooks
 
-These environment variables let you test without a live channel. Set `XDG_CONFIG_HOME` to a scratch folder when you use them: on exit the app saves its open streams, so a test run would replace your real session.
+These environment variables let you test without a live channel. Set `TV_CONFIG_DIR` to a scratch folder when you use them: on exit the app saves its open streams, so a test run would replace your real session.
 
 | Variable | Effect |
 |---|---|
@@ -31,6 +31,8 @@ These environment variables let you test without a live channel. Set `XDG_CONFIG
 | `TV_DEBUG_DRAG=t,x1,y1,x2,y2` | Drag with the left button at `t` seconds |
 | `TV_DEBUG_SETTINGS=2` | Open the settings window on that tab (0 = General) |
 | `TV_DEBUG_WINDOWS=1` | Open the sign-in and settings windows and pin the video controls |
+| `TV_CONFIG_DIR=/path` | Keep `config.json` in that folder instead of the normal one. Use this for test runs, not `XDG_CONFIG_HOME`, which the browser opened for sign-in would also pick up |
+| `TV_DEBUG_SIGNIN=1` | Start "Sign in with Twitch" right away (pair with a fake `xdg-open` on `PATH` to catch the URL) |
 | `TV_DEBUG_DUMP=/path/shot%d.ppm` `TV_DEBUG_DUMP_AFTER=6,12` | Save the window at each time, then quit |
 
 ## Releases

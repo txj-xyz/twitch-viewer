@@ -97,11 +97,15 @@ See [Build from source](#build-from-source).
 2. **Ctrl+click** a channel, or use **+ Add stream**, to watch another one alongside.
 3. Click **Favorite** to keep a channel in the sidebar with its live status.
 
-You don't need an account to watch or to read chat. **Signing in** lets you send messages and shows the channels you follow that are live:
+You don't need an account to watch or to read chat. **Signing in** lets you send messages and shows the channels you follow that are live: click **Sign in**, then **Sign in with Twitch**. Twitch opens in your browser; click **Authorize** and you're signed in. To switch accounts, sign out and sign in again; Twitch shows which account you're approving.
 
-1. Twitch needs every app to have a Client ID, so register a free one at <https://dev.twitch.tv/console/apps>: **Register Your Application**, any name, OAuth Redirect URL `http://localhost`, any category, **Client Type: Public**.
-2. In the app, click **Sign in**, paste the Client ID and click **Sign in**.
-3. Approve the code on twitch.tv/activate (the link opens for you). That's it, and the login refreshes itself from then on.
+The browser hands the sign-in back to the app at `http://localhost:17563`, so that port must be free while you sign in. Twitch doesn't renew these sign-ins, so once in a while the app asks you to sign in again.
+
+<details>
+<summary>Using your own Twitch Client ID</summary>
+
+Register an app at <https://dev.twitch.tv/console/apps> with the OAuth Redirect URL `http://localhost:17563` and **Client Type: Public**, then add `"oauth_client_id": "<your Client ID>"` to `config.json` (see [Privacy](#privacy) for where it is) and sign in again. To build that ID in, configure with `cmake -DTV_TWITCH_CLIENT_ID=<your Client ID>`.
+</details>
 
 ## Controls
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+One-click sign-in.
+
+- **Simpler sign-in:** click **Sign in with Twitch**, approve the app in your browser, done. You no longer need to register your own Twitch app or type a code at twitch.tv/activate. Pasting an access token is gone too.
+- If you're already signed in, nothing changes until your current login runs out.
+
 ## 0.2.0
 
 Windows and macOS support.

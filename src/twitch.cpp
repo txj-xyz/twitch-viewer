@@ -315,50 +315,6 @@ bool fetch_badges(const Auth& auth, const std::string& channel_id, std::vector<B
     return true;
 }
 
-bool start_device_flow(const std::string& client_id, DeviceCode& out, std::string& err) {
-    auto res = http_do({"POST",
-                        "https://id.twitch.tv/oauth2/device",
-                        {"Content-Type: application/x-www-form-urlencoded"},
-                        form_encode({{"client_id", client_id}, {"scopes", kScopes}}),
-                        15});
-    json j = json::parse(res.body, nullptr, false);
-    if (!res.ok() || j.is_discarded()) {
-        err = res.describe();
-        if (!j.is_discarded() && j.contains("message")) err = jstr(j, "message");
-        return false;
-    }
-    out.device_code = jstr(j, "device_code");
-    out.user_code = jstr(j, "user_code");
-    out.verification_uri = jstr(j, "verification_uri");
-    out.interval = j.value("interval", 5);
-    out.expires_in = j.value("expires_in", 1800);
-    return !out.device_code.empty();
-}
-
-PollResult poll_device_flow(const std::string& client_id, const std::string& device_code, std::string& access,
-                            std::string& refresh, std::string& err) {
-    auto res = http_do({"POST",
-                        "https://id.twitch.tv/oauth2/token",
-                        {"Content-Type: application/x-www-form-urlencoded"},
-                        form_encode({{"client_id", client_id},
-                                     {"scopes", kScopes},
-                                     {"device_code", device_code},
-                                     {"grant_type", "urn:ietf:params:oauth:grant-type:device_code"}}),
-                        15});
-    json j = json::parse(res.body, nullptr, false);
-    if (res.ok() && !j.is_discarded() && j.contains("access_token")) {
-        access = jstr(j, "access_token");
-        refresh = jstr(j, "refresh_token");
-        return PollResult::Success;
-    }
-    std::string msg = j.is_discarded() ? res.describe() : jstr(j, "message");
-    if (msg == "authorization_pending") return PollResult::Pending;
-    if (msg == "slow_down") return PollResult::SlowDown;
-    if (!res.error.empty()) return PollResult::Pending;  // transient network issue; keep polling
-    err = msg.empty() ? res.describe() : msg;
-    return PollResult::Failed;
-}
-
 bool refresh_token(const std::string& client_id, const std::string& refresh, std::string& access_out,
                    std::string& refresh_out, std::string& err) {
     auto res = http_do({"POST",

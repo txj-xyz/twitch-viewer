@@ -32,7 +32,6 @@ App::App(GLFWwindow* win, Config& cfg) : win_(win), cfg_(cfg) {
     chat_.on_message = [this](const IrcMessage& m) { on_irc(m); };
     chat_.on_status = [this](const std::string& s) { chat_status_ = s; };
 
-    snprintf(client_id_buf_, sizeof client_id_buf_, "%s", cfg_.client_id.c_str());
     load_global_emotes();
     check_auth(true);
 }
@@ -44,6 +43,7 @@ void App::shutdown() {
     if (done) return;
     done = true;
     save_session();
+    cancel_sign_in();
     http_abort_all();
     proxy_.stop();
     chat_.stop();
@@ -107,7 +107,7 @@ void App::check_auth(bool startup) {
     });
 }
 
-void App::apply_token(const std::string& access, const std::string& refresh) {
+void App::apply_token(const std::string& access, const std::string& refresh, const std::string& expected_client_id) {
     login_error_.clear();
     auth_checking_ = true;
     pool_.submit([=, this] {
@@ -117,9 +117,14 @@ void App::apply_token(const std::string& access, const std::string& refresh) {
         mq_.post([=, this] {
             auth_checking_ = false;
             if (!ok) {
-                login_error_ = err == "invalid" ? "Twitch rejected that token." : "Could not verify token: " + err;
+                login_error_ = err == "invalid" ? "Twitch rejected the sign-in." : "Could not verify sign-in: " + err;
                 return;
             }
+            if (!expected_client_id.empty() && ti.client_id != expected_client_id) {
+                login_error_ = "Twitch returned a sign-in for a different app. Please try again.";
+                return;
+            }
+            cfg_.client_id = ti.client_id;
             cfg_.access_token = access;
             cfg_.refresh_token = refresh;
             cfg_.login = ti.login;
@@ -130,7 +135,6 @@ void App::apply_token(const std::string& access, const std::string& refresh) {
             cfg_.save();
             chat_.set_credentials(cfg_.login, cfg_.access_token);
             show_login_ = false;
-            token_buf_[0] = 0;
             next_refresh_ = 0;  // refresh followed list now
         });
     });
@@ -147,6 +151,7 @@ void App::sign_out() {
                      10});
         });
     }
+    cfg_.client_id.clear();
     cfg_.access_token.clear();
     cfg_.refresh_token.clear();
     cfg_.login.clear();
@@ -157,67 +162,49 @@ void App::sign_out() {
     chat_.set_credentials("", "");
 }
 
-void App::start_device_flow() {
-    std::string cid = trim(client_id_buf_);
-    if (cid.empty()) {
-        login_error_ = "Enter your app's Client ID first.";
-        return;
-    }
-    cfg_.client_id = cid;
-    cfg_.save();
-    login_error_.clear();
-    dc_inflight_ = true;
-    pool_.submit([=, this] {
-        twitch::DeviceCode dc;
-        std::string err;
-        bool ok = twitch::start_device_flow(cid, dc, err);
-        mq_.post([=, this] {
-            dc_inflight_ = false;
-            if (!ok) {
-                login_error_ = "Could not start sign-in: " + err;
-                return;
-            }
-            dc_ = dc;
-            dc_active_ = true;
-            dc_next_poll_ = now_seconds() + dc.interval;
-            dc_expires_ = now_seconds() + dc.expires_in;
-            open_url(dc.verification_uri);
-        });
-    });
+#ifndef TV_TWITCH_CLIENT_ID
+#define TV_TWITCH_CLIENT_ID ""
+#endif
+
+std::string App::sign_in_client_id() const {
+    std::string over = trim(cfg_.oauth_client_id);
+    return over.empty() ? std::string(TV_TWITCH_CLIENT_ID) : over;
 }
 
-void App::poll_device_flow() {
-    if (!dc_active_ || dc_inflight_ || now_seconds() < dc_next_poll_) return;
-    if (now_seconds() > dc_expires_) {
-        dc_active_ = false;
-        login_error_ = "The sign-in code expired. Start again.";
+void App::start_sign_in() {
+    cancel_sign_in();
+    login_error_.clear();
+    std::string cid = sign_in_client_id();
+    if (cid.empty()) {
+        login_error_ = "This build has no Twitch Client ID, so it can't sign in. Set \"oauth_client_id\" in "
+                       "config.json (see the README).";
         return;
     }
-    dc_inflight_ = true;
-    std::string cid = cfg_.client_id, code = dc_.device_code;
-    pool_.submit([=, this] {
-        std::string access, refresh, err;
-        auto r = twitch::poll_device_flow(cid, code, access, refresh, err);
-        mq_.post([=, this] {
-            dc_inflight_ = false;
-            if (!dc_active_) return;  // cancelled meanwhile
-            switch (r) {
-            case twitch::PollResult::Pending: dc_next_poll_ = now_seconds() + dc_.interval; break;
-            case twitch::PollResult::SlowDown:
-                dc_.interval += 5;
-                dc_next_poll_ = now_seconds() + dc_.interval;
-                break;
-            case twitch::PollResult::Success:
-                dc_active_ = false;
-                apply_token(access, refresh);
-                break;
-            case twitch::PollResult::Failed:
-                dc_active_ = false;
-                login_error_ = "Sign-in failed: " + err;
-                break;
+    int gen = ++sign_in_gen_;
+    std::string err;
+    sign_in_url_ = oauth_.start(cid, twitch::kScopes, [this, gen, cid](oauth::Result r) {
+        mq_.post([this, gen, cid, r] {
+            if (gen != sign_in_gen_ || !signing_in_) return;  // cancelled meanwhile
+            signing_in_ = false;
+            if (r.access_token.empty()) {
+                login_error_ = r.error;
+                return;
             }
+            apply_token(r.access_token, "", cid);
         });
-    });
+    }, err);
+    if (sign_in_url_.empty()) {
+        login_error_ = "Could not start sign-in: " + err;
+        return;
+    }
+    signing_in_ = true;
+    open_url(sign_in_url_);
+}
+
+void App::cancel_sign_in() {
+    signing_in_ = false;
+    sign_in_gen_++;
+    oauth_.stop();
 }
 
 // ================================================================ channels & views
@@ -577,7 +564,6 @@ void App::update() {
     if (!auth_checking_ && !tw_global_loaded_ && !tw_global_inflight_ && now >= tw_global_retry_)
         load_twitch_badges_global();
     if (!auth_checking_ && now >= next_refresh_ && !refresh_inflight_) refresh_channels();
-    poll_device_flow();
 }
 
 double App::wait_timeout() const {
@@ -937,48 +923,27 @@ void App::draw_login_window() {
         ImGui::Text("Signed in as %s", cfg_.login.c_str());
         ImGui::Spacing();
         if (ImGui::Button("Sign out")) sign_out();
-    } else if (dc_active_) {
-        ImGui::TextUnformatted("Approve this app on Twitch. A browser tab should have opened; if not, open the link "
-                               "below on any device and enter the code.");
+    } else if (signing_in_) {
+        ImGui::TextUnformatted("Approve Twitch Viewer in the browser tab that just opened. You'll be signed in here as "
+                               "soon as you click Authorize.");
         ImGui::Spacing();
-        ImGui::TextDisabled("Code:");
-        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 2.0f);
-        ImGui::TextUnformatted(dc_.user_code.c_str());
-        ImGui::PopFont();
-        if (ImGui::TextLink("twitch.tv/activate")) open_url(dc_.verification_uri);
+        ImGui::TextDisabled("Waiting for the browser...");
+        ImGui::Spacing();
+        if (ImGui::Button("Open the page again")) open_url(sign_in_url_);
         ImGui::SameLine();
-        if (ImGui::SmallButton("Copy code")) ImGui::SetClipboardText(dc_.user_code.c_str());
-        ImGui::Spacing();
-        ImGui::TextDisabled("Waiting for approval...");
-        if (ImGui::Button("Cancel")) dc_active_ = false;
+        if (ImGui::Button("Copy link")) ImGui::SetClipboardText(sign_in_url_.c_str());
+        ImGui::SetItemTooltip("If no browser opened, paste this into one on this computer");
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) cancel_sign_in();
     } else {
         ImGui::TextUnformatted(
             "Sign in to send chat messages and see which channels you follow are live. Watching and reading chat work "
             "without signing in.");
-        ImGui::SeparatorText("Sign in with Twitch");
-        ImGui::TextUnformatted("This uses your own Twitch app's Client ID. One-time setup:");
-        ImGui::BulletText("Open the Twitch developer console and click \"Register Your Application\".");
-        ImGui::BulletText("OAuth Redirect URL: http://localhost");
-        ImGui::BulletText("Client Type: Public");
-        ImGui::BulletText("Copy the Client ID it shows you into the box below.");
-        if (ImGui::TextLink("Open dev.twitch.tv/console/apps")) open_url("https://dev.twitch.tv/console/apps");
         ImGui::Spacing();
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##cid", "Client ID", client_id_buf_, sizeof client_id_buf_);
-        ImGui::BeginDisabled(dc_inflight_ || auth_checking_);
-        if (ImGui::Button("Sign in")) start_device_flow();
-        ImGui::EndDisabled();
-
-        ImGui::SeparatorText("Or paste an access token");
-        ImGui::TextDisabled("A user token with the chat:read and chat:edit scopes.");
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        ImGui::InputTextWithHint("##tok", "oauth token", token_buf_, sizeof token_buf_, ImGuiInputTextFlags_Password);
-        ImGui::BeginDisabled(auth_checking_ || token_buf_[0] == 0);
-        if (ImGui::Button("Use token")) {
-            std::string t = trim(token_buf_);
-            if (t.rfind("oauth:", 0) == 0) t = t.substr(6);
-            apply_token(t, "");
-        }
+        ImGui::TextDisabled("Twitch opens in your browser to ask you to approve this app.");
+        ImGui::Spacing();
+        ImGui::BeginDisabled(auth_checking_);
+        if (ImGui::Button("Sign in with Twitch")) start_sign_in();
         ImGui::EndDisabled();
     }
     if (auth_checking_) ImGui::TextDisabled("Verifying...");
@@ -1239,7 +1204,7 @@ void App::draw_settings_account() {
         ImGui::TextUnformatted("Not signed in. Chat is read-only and the followed list is hidden.");
         if (ImGui::Button("Sign in...")) show_login_ = true;
     }
-    if (!cfg_.client_id.empty()) ImGui::TextDisabled("App Client ID: %s", cfg_.client_id.c_str());
+    if (!cfg_.oauth_client_id.empty()) ImGui::TextDisabled("Client ID (from config.json): %s", cfg_.oauth_client_id.c_str());
 }
 
 void App::draw_settings_shortcuts() {
