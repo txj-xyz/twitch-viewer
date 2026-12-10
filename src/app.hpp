@@ -12,6 +12,7 @@
 #include "hls_proxy.hpp"
 #include "images.hpp"
 #include "irc.hpp"
+#include "oauth.hpp"
 #include "player.hpp"
 #include "tasks.hpp"
 #include "twitch.hpp"
@@ -143,6 +144,7 @@ public:
         if (index >= 0 && index < (int)views_.size()) set_active(views_[index]->id);
     }
     void debug_windows() { show_login_ = show_settings_ = debug_controls_ = true; }
+    void debug_sign_in() { show_login_ = true; start_sign_in(); }
     void debug_settings(int tab) {
         show_settings_ = true;
         settings_tab_req_ = tab;
@@ -157,10 +159,12 @@ public:
 private:
     // auth
     void check_auth(bool startup);
-    void apply_token(const std::string& access, const std::string& refresh);
+    // expected_client_id: reject a token that was issued to some other app (empty: accept any).
+    void apply_token(const std::string& access, const std::string& refresh, const std::string& expected_client_id);
     void sign_out();
-    void start_device_flow();
-    void poll_device_flow();
+    std::string sign_in_client_id() const;  // config override, else the one built in
+    void start_sign_in();
+    void cancel_sign_in();
     twitch::Auth auth() const { return {token_client_id_, cfg_.access_token}; }
 
     // channels & views
@@ -270,12 +274,11 @@ private:
     bool reauth_tried_ = false;
     std::string auth_error_;
     bool show_login_ = false;
-    char client_id_buf_[128] = {};
-    char token_buf_[256] = {};
     std::string login_error_;
-    twitch::DeviceCode dc_;
-    bool dc_active_ = false, dc_inflight_ = false;
-    double dc_next_poll_ = 0, dc_expires_ = 0;
+    oauth::Listener oauth_;
+    bool signing_in_ = false;  // waiting for the browser to come back
+    int sign_in_gen_ = 0;      // drops results from a sign-in that was cancelled
+    std::string sign_in_url_;
     bool show_settings_ = false;
 
     // channels

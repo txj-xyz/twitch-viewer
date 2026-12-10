@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(twitch-viewer VERSION 0.2.0 LANGUAGES C CXX)
+project(twitch-viewer VERSION 0.3.0 LANGUAGES C CXX)
 if(WIN32)
   enable_language(RC)
 endif()
@@ -36,6 +36,14 @@ find_package(Threads REQUIRED)
 
 set(IMGUI_DIR ${CMAKE_SOURCE_DIR}/third_party/imgui)
 
+# The Twitch app that "Sign in with Twitch" uses (Client IDs are public, so it's fine to ship one).
+# Register it at https://dev.twitch.tv/console/apps with Client Type "Public" and the OAuth Redirect URL
+# http://localhost:17563 (see oauth::kPort). Users can override it with "oauth_client_id" in config.json.
+# Build with -DTV_TWITCH_CLIENT_ID=... to use another one.
+if(NOT TV_TWITCH_CLIENT_ID)
+  set(TV_TWITCH_CLIENT_ID "5qvu2i33jv5bla9n3wcy5swe8gjwtx")
+endif()
+
 add_executable(twitch-viewer WIN32 MACOSX_BUNDLE
   src/main.cpp
   src/net.cpp
@@ -44,6 +52,7 @@ add_executable(twitch-viewer WIN32 MACOSX_BUNDLE
   src/video_view.cpp
   src/irc.cpp
   src/hls_proxy.cpp
+  src/oauth.cpp
   src/twitch.cpp
   src/http.cpp
   src/images.cpp
@@ -77,6 +86,7 @@ target_compile_definitions(twitch-viewer PRIVATE
   IMGUI_DISABLE_DEMO_WINDOWS
   IMGUI_DISABLE_OBSOLETE_FUNCTIONS
   IMGUI_DEFINE_MATH_OPERATORS
+  TV_TWITCH_CLIENT_ID="${TV_TWITCH_CLIENT_ID}"
 )
 
 target_link_libraries(twitch-viewer PRIVATE

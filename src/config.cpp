@@ -34,6 +34,7 @@ void Config::load() {
         return;
     }
     get_to(j, "client_id", client_id);
+    get_to(j, "oauth_client_id", oauth_client_id);
     get_to(j, "access_token", access_token);
     get_to(j, "refresh_token", refresh_token);
     get_to(j, "login", login);
@@ -95,6 +96,7 @@ void Config::load() {
 void Config::reset_preferences() {
     Config d;
     d.client_id = client_id;
+    d.oauth_client_id = oauth_client_id;
     d.access_token = access_token;
     d.refresh_token = refresh_token;
     d.login = login;
@@ -168,6 +170,7 @@ void Config::save() const {
         {"suggestion_count", suggestion_count},
         {"suggestion_min_chars", suggestion_min_chars},
     };
+    if (!oauth_client_id.empty()) j["oauth_client_id"] = oauth_client_id;  // only ever set by hand
     // Write atomically and keep it private: it holds the OAuth token.
     std::string p = path();
     std::string tmp = p + ".tmp";

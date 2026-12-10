@@ -46,20 +46,10 @@ struct Badge {
 };
 bool fetch_badges(const Auth& auth, const std::string& channel_id, std::vector<Badge>& out, std::string& err);
 
-// --- OAuth (device code grant, public client) ---
+// --- OAuth (the sign-in itself is in oauth.hpp) ---
 extern const char* kScopes;
 
-struct DeviceCode {
-    std::string device_code, user_code, verification_uri;
-    int interval = 5;
-    int expires_in = 1800;
-};
-bool start_device_flow(const std::string& client_id, DeviceCode& out, std::string& err);
-
-enum class PollResult { Pending, SlowDown, Success, Failed };
-PollResult poll_device_flow(const std::string& client_id, const std::string& device_code, std::string& access,
-                            std::string& refresh, std::string& err);
-
+// Only tokens from the old device-code sign-in have a refresh token; browser sign-ins don't.
 bool refresh_token(const std::string& client_id, const std::string& refresh, std::string& access_out,
                    std::string& refresh_out, std::string& err);
 

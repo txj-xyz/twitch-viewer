@@ -4,7 +4,8 @@
 
 struct Config {
     // Auth
-    std::string client_id;      // Twitch app client id (for device-code login / Helix)
+    std::string client_id;        // Client ID the stored token was issued to (refresh, revoke, Helix)
+    std::string oauth_client_id;  // optional: sign in with this Client ID instead of the built-in one
     std::string access_token;
     std::string refresh_token;
     std::string login;
