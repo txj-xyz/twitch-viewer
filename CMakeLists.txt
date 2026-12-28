@@ -50,7 +50,10 @@ add_executable(twitch-viewer WIN32 MACOSX_BUNDLE
   src/app.cpp
   src/chat_view.cpp
   src/video_view.cpp
+  src/interact_view.cpp
   src/irc.cpp
+  src/tls.cpp
+  src/events.cpp
   src/hls_proxy.cpp
   src/oauth.cpp
   src/twitch.cpp

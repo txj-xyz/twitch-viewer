@@ -3,6 +3,8 @@
 #include <cstring>
 
 #include <stb/stb_image.h>
+#include <algorithm>
+
 #include <webp/decode.h>
 #include <webp/demux.h>
 
@@ -48,7 +50,67 @@ bool decode_webp(const std::string& data, Decoded& out) {
     return !out.frames.empty();
 }
 
-bool decode_stb(const std::string& data, Decoded& out) {
+// Optimized GIFs may leave out the LZW clear code that normally starts each frame (many channels' own
+// cheermotes do). stb_image calls those corrupt, so put the code in. Returns the data unchanged if it
+// isn't needed or the file doesn't parse.
+std::string gif_with_clear_codes(const std::string& d) {
+    auto at = [&](size_t i) -> size_t { return i < d.size() ? (unsigned char)d[i] : 0; };
+    auto skip_blocks = [&](size_t i) {
+        while (i < d.size() && at(i)) i += at(i) + 1;
+        return i + 1;
+    };
+    auto palette = [](size_t flags) { return flags & 0x80 ? size_t(3) << ((flags & 7) + 1) : 0; };
+    bool changed = false;
+    size_t pos = 13 + palette(at(10));
+    if (pos >= d.size()) return d;
+    std::string out = d.substr(0, pos);
+    while (pos < d.size() && at(pos) != 0x3B) {
+        size_t start = pos;
+        if (at(pos) == 0x21) {  // extension
+            pos = skip_blocks(pos + 2);
+            if (pos > d.size()) return d;
+            out.append(d, start, pos - start);
+            continue;
+        }
+        if (at(pos) != 0x2C) return d;
+        pos += 10 + palette(at(pos + 9));  // image descriptor, local colors
+        size_t min_bits = at(pos++);
+        size_t blocks = pos;
+        pos = skip_blocks(pos);
+        if (pos > d.size() || min_bits < 1 || min_bits > 8) return d;
+        size_t width = min_bits + 1, clear = size_t(1) << min_bits;
+        std::string lzw;
+        for (size_t i = blocks; at(i); i += at(i) + 1) lzw.append(d, i + 1, at(i));
+        size_t first = 0;
+        for (size_t i = 0; i < 2 && i < lzw.size(); i++) first |= size_t((unsigned char)lzw[i]) << (8 * i);
+        if ((first & ((size_t(1) << width) - 1)) == clear) {
+            out.append(d, start, pos - start);
+            continue;
+        }
+        // Codes are packed from the lowest bit up: move them all along by one code.
+        changed = true;
+        out.append(d, start, blocks - start);
+        std::string shifted;
+        size_t acc = clear, bits = width;
+        for (unsigned char c : lzw) {
+            acc |= size_t(c) << bits;
+            bits += 8;
+            for (; bits >= 8; bits -= 8, acc >>= 8) shifted += char(acc & 0xFF);
+        }
+        if (bits) shifted += char(acc & 0xFF);
+        for (size_t i = 0; i < shifted.size(); i += 255) {
+            size_t n = std::min<size_t>(255, shifted.size() - i);
+            out += char(n);
+            out.append(shifted, i, n);
+        }
+        out += '\0';
+    }
+    out += char(0x3B);
+    return changed ? out : d;
+}
+
+bool decode_stb(const std::string& raw, Decoded& out) {
+    const std::string data = raw.compare(0, 4, "GIF8") == 0 ? gif_with_clear_codes(raw) : raw;
     auto* p = reinterpret_cast<const stbi_uc*>(data.data());
     int len = (int)data.size();
     bool is_gif = data.size() > 6 && memcmp(data.data(), "GIF8", 4) == 0;

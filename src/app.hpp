@@ -9,6 +9,7 @@
 #include "imgui.h"
 
 #include "config.hpp"
+#include "events.hpp"
 #include "hls_proxy.hpp"
 #include "images.hpp"
 #include "irc.hpp"
@@ -37,6 +38,7 @@ struct Seg {
     std::string text;
     EmotePtr emote;
     std::vector<EmotePtr> overlays;  // 7TV zero-width emotes stacked on this one
+    ImU32 col = 0;                   // text color, 0: the message's
 };
 
 struct LayoutItem {
@@ -62,6 +64,8 @@ struct ChatMessage {
     ImU32 color = 0;
     bool action = false, deleted = false, highlight = false;
     bool first_msg = false;  // the user's first message in this channel ("First-time chat")
+    long long bits = 0;      // cheered with this message
+    std::string reward_id, reward_text;  // Channel Points redemption: Twitch's id and the line shown for it
     EmotePtr badge;          // 7TV badge, filled in once the lookup returns
     std::vector<Seg> segs;
 
@@ -83,6 +87,14 @@ inline std::string shown_name(const std::string& c) {
     return !rest.empty() && !std::isdigit((unsigned char)rest[0]) ? rest : c;
 }
 
+// A poll or prediction shown above the chat.
+struct VoteCard {
+    twitch::Vote vote;
+    double updated = 0;  // when it last changed
+    double ended = 0;    // when we saw it finish
+    bool collapsed = false, dismissed = false;
+};
+
 struct ChatRoom {
     std::string channel, channel_id;
     std::deque<ChatMessage> messages;
@@ -91,6 +103,10 @@ struct ChatRoom {
     std::string emotes_for;   // Twitch id the channel emotes were loaded for
     std::deque<std::string> chatters;  // recent display names, newest first
     bool scroll_to_bottom = false;
+    std::vector<VoteCard> votes;
+    twitch::Interactions interact;  // rewards, cheermotes
+    bool interact_loaded = false, interact_failed = false, interact_inflight = false;
+    double interact_at = -1e9;      // when it was last loaded (or tried)
 };
 
 // One video tile.
@@ -133,6 +149,7 @@ public:
 
     void open_channel(const std::string& login) { watch(login); }
     void open_channel_new(const std::string& login) { watch_new(login); }
+    void debug_events(const std::string& path);  // replay poll/prediction messages, one JSON per line
     void debug_irc(const std::string& path);  // replay raw IRC lines into the focused stream's chat
     void restore_session();
     // Developer aids (env TV_DEBUG_*): play a local file, inject sample chat.
@@ -252,6 +269,20 @@ private:
     void pump_badge_lookups();
     void rebuild_all_segments(ChatRoom& r);
     void send_chat();
+
+    // polls, predictions, Channel Points, Bits (interact_view.cpp)
+    void open_twitch_chat(const std::string& channel);  // the chat popout, in the browser
+    void apply_vote(ChatRoom& r, const twitch::Vote& v);
+    void load_interactions(ChatRoom& r);
+    void update_interactions();
+    void resolve_reward(const ChatRoom& r, ChatMessage& m);
+    bool add_cheer(const ChatRoom& r, ChatMessage& m, const std::string& word);
+    void draw_votes(ChatRoom& r);
+    void draw_vote_card(ChatRoom& r, VoteCard& c, bool& dismiss);
+    // Text with emoji as images. wrap: line width to wrap at (0: a single line). Returns the height used.
+    float draw_emoji_text(ImVec2 pos, ImU32 col, const std::string& text, float wrap);
+    float rewards_button_width() const;
+    void draw_rewards_button(ChatRoom* r);
     void insert_into_input(const std::string& text);
     void update_suggestions(const std::string& word);
     ImU32 user_color(const std::string& login, const std::string& tag) const;
@@ -265,6 +296,8 @@ private:
     ThreadPool pool_{4};
     ImageCache images_{pool_, mq_};
     ChatClient chat_{mq_};
+    EventClient events_{mq_};
+    std::vector<std::string> event_ids_;  // channel ids events_ was last given
     HlsProxy proxy_;
     bool proxy_ok_ = false;
 
@@ -321,7 +354,7 @@ private:
     std::vector<std::string> badge_queue_;
     bool badge_inflight_ = false;
     double badge_next_ = 0;
-    std::unordered_map<std::string, EmotePtr> twitch_emotes_, emoji_;
+    std::unordered_map<std::string, EmotePtr> twitch_emotes_, emoji_, cheer_emotes_;
     std::string self_display_, self_color_tag_;
     char input_[512] = {};
     bool focus_input_ = false;
@@ -329,6 +362,8 @@ private:
     bool input_active_ = false;
     bool any_anim_visible_ = false;
     int context_msg_ = -1;
+    bool chat_at_bottom_ = true;  // the message list was following the newest message last frame
+    float chat_list_h_ = 0;       // its height then
     int chat_view_id_ = -1;     // view whose chat is shown (follows focus; chat tabs may change it alone)
     int last_tab_active_ = -1;  // chat_view_id_ the tab bar last showed
     int tab_sync_ = 0;  // frames to force the selected chat tab to chat_view_id_

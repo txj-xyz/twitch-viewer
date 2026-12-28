@@ -235,6 +235,7 @@ int main(int argc, char** argv) {
         if (const char* fi = getenv("TV_DEBUG_FOCUS")) app.debug_focus(atoi(fi));
         if (getenv("TV_DEBUG_CHAT")) app.debug_chat();
         if (const char* f = getenv("TV_DEBUG_IRC")) app.debug_irc(f);
+        if (const char* f = getenv("TV_DEBUG_EVENTS")) app.debug_events(f);
         if (getenv("TV_DEBUG_WINDOWS")) app.debug_windows();
         if (getenv("TV_DEBUG_SIGNIN")) app.debug_sign_in();
         if (const char* t = getenv("TV_DEBUG_SETTINGS")) app.debug_settings(atoi(t));
