@@ -22,6 +22,7 @@ namespace {
 // While scrolled up, history may grow past the limit so the view doesn't jump.
 size_t hard_cap(int history) { return (size_t)std::max(history * 3, 3000); }
 constexpr ImU32 kFirstMsgCol = IM_COL32(90, 220, 150, 255);
+constexpr ImU32 kRewardCol = IM_COL32(185, 135, 255, 255);
 
 time_t parse_ts(const std::string& ms_tag) {
     return ms_tag.empty() ? time(nullptr) : time_t(std::atoll(ms_tag.c_str()) / 1000);
@@ -459,7 +460,9 @@ void App::add_words(ChatRoom& r, ChatMessage& m, std::string_view text, bool& fi
         i = sp + 1;
         if (word.empty()) continue;
 
-        if (EmotePtr e = lookup_emote(r, word)) {
+        if (add_cheer(r, m, word)) {
+            // done
+        } else if (EmotePtr e = lookup_emote(r, word)) {
             touch(e);
             if (e->zero_width && !m.segs.empty() && m.segs.back().kind == Seg::EmoteK) {
                 m.segs.back().overlays.push_back(e);
@@ -639,6 +642,10 @@ void App::on_irc(const IrcMessage& msg) {
             if (bi.rfind("subscriber/", 0) == 0) m.sub_months = bi.substr(11);
         resolve_badges(*r, m);
         m.first_msg = msg.tag("first-msg") == "1";
+        m.bits = std::atoll(msg.tag("bits").c_str());
+        m.reward_id = msg.tag("custom-reward-id");
+        if (m.reward_id.empty() && msg.tag("msg-id") == "highlighted-message") m.reward_id = "highlighted-message";
+        resolve_reward(*r, m);
         if (!m.login.empty()) want_badge(m);
         m.color = user_color(m.login, msg.tag("color"));
         m.name_text = m.action ? m.display_name : m.display_name + ":";
@@ -811,6 +818,10 @@ void App::layout_message(ChatMessage& m, float width, float emote_h) {
         place_text(LayoutItem::Text, kFirst, kFirstMsgCol, false, -1);
         finish_line();
     }
+    if (!m.reward_text.empty()) {
+        place_text(LayoutItem::Text, m.reward_text, kRewardCol, false, -1);
+        finish_line();
+    }
     if (!m.reply_text.empty() && cfg_.show_replies) {
         place_text(LayoutItem::Text, m.reply_text, dim, false, -1);
         finish_line();
@@ -856,7 +867,8 @@ void App::layout_message(ChatMessage& m, float width, float emote_h) {
                 place({LayoutItem::Image, {}, ImVec2(w, h), 0, nullptr, nullptr, i}, s.space_before);
             } else {
                 place_text(s.kind == Seg::Link ? LayoutItem::Link : LayoutItem::Text, s.text,
-                           s.kind == Seg::Link ? IM_COL32(150, 120, 255, 255) : body_col, s.space_before, i);
+                           s.kind == Seg::Link ? IM_COL32(150, 120, 255, 255) : s.col && !m.deleted ? s.col : body_col,
+                           s.space_before, i);
             }
         }
     }
@@ -897,7 +909,7 @@ void App::draw_message(ChatMessage& m, ImVec2 origin, float width, double t, int
         dl->AddRectFilled(origin - ImVec2(4, 1), msg_b + ImVec2(4, 1), IM_COL32(40, 140, 100, 55));
         dl->AddRectFilled(origin - ImVec2(5, 1), ImVec2(origin.x - 3, msg_b.y + 1), kFirstMsgCol);
     }
-    if (m.login.empty() || !m.system_text.empty())
+    if (m.login.empty() || !m.system_text.empty() || !m.reward_text.empty())
         dl->AddRectFilled(origin - ImVec2(5, 1), ImVec2(origin.x - 3, msg_b.y + 1), IM_COL32(145, 70, 255, 200));
 
     bool win_hovered = ImGui::IsWindowHovered();
@@ -1011,6 +1023,7 @@ void App::draw_chat() {
         ImGui::TextDisabled("%s", chat_status_.c_str());
     }
     ImGui::Separator();
+    if (room) draw_votes(*room);
 
     float input_h = ImGui::GetFrameHeightWithSpacing() + 4 * s;
     any_anim_visible_ = false;
@@ -1025,6 +1038,11 @@ void App::draw_chat() {
     int gen = images_.generation();
     double t = now_seconds();
     bool at_bottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 4.0f;
+    // A poll or prediction appearing above makes this list shorter: keep following the newest message.
+    float list_h = ImGui::GetWindowHeight();
+    if (chat_at_bottom_ && list_h != chat_list_h_) at_bottom = true;
+    chat_list_h_ = list_h;
+    chat_at_bottom_ = at_bottom;
 
     if (room) {
         auto& msgs = room->messages;
@@ -1164,7 +1182,7 @@ void App::draw_chat_input(ChatRoom* room) {
     std::string saved = esc_dismiss ? std::string(input_) : std::string();
 
     ImGui::BeginDisabled(!can_send);
-    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::SetNextItemWidth(-(rewards_button_width() + ImGui::GetStyle().ItemSpacing.x));
     if (focus_input_ && can_send) {
         ImGui::SetKeyboardFocusHere();
         focus_input_ = false;
@@ -1178,6 +1196,8 @@ void App::draw_chat_input(ChatRoom* room) {
     ImVec2 imin = ImGui::GetItemRectMin();
     float iw = ImGui::GetItemRectSize().x;
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    draw_rewards_button(room);
 
     if (esc_dismiss) {
         snprintf(input_, sizeof input_, "%s", saved.c_str());

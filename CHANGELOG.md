@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Polls and predictions** show above the chat with live results, a countdown and the winner. **Vote on Twitch** and **Predict on Twitch** open the channel's chat in your browser to take part, since Twitch doesn't let other apps vote or bet. You can turn the cards off in Settings → Chat.
+- **Rewards** button next to the chat box: the channel's Channel Points rewards with prices, and a shortcut to cheer with Bits. Redeeming and cheering happen on twitch.tv.
+- Cheers in chat are drawn as animated cheermotes, including the channel's own, and messages sent with a Channel Points reward say which one.
+
 ## 0.3.0
 
 One-click sign-in.

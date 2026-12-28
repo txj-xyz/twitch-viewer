@@ -15,9 +15,11 @@
 //
 // During an ad break the real playlist only has ad segments, so the proxy fills the gap with segments
 // from a "backup" playlist: the same stream requested as a different player type ("embed", "popout",
-// "autoplay" on the Android platform, ...), which Twitch often serves without stitched ads, sometimes only
-// at a lower quality (the same trick the TTV ad-block browser extensions use). All backups are checked
-// in parallel. Segments are de-duplicated by their program date-time, so the video continues without
+// "autoplay" on the Android platform, ...) by a separate signed-out viewer, which Twitch often serves
+// without stitched ads, sometimes only at a lower quality (the same trick the TTV ad-block browser
+// extensions use). A backup requested during an ad break usually gets ads of its own, so backups are
+// opened while the stream is still clean and kept warm in the background. All backups are checked in
+// parallel. Segments are de-duplicated by their program date-time, so the video continues without
 // repeats or jumps. If no backup is clean, the ad segments are just dropped and the stream waits until
 // the content resumes.
 //
@@ -41,6 +43,8 @@ public:
         std::string backup_type;  // e.g. "autoplay"
         std::string backup_name;  // quality of the backup, e.g. "360p30"
         int ads_blocked = 0;
+        double ad_started = 0;    // when this ad break began (now_seconds() clock)
+        double ad_secs = 0;       // how long Twitch says the break lasts; 0 if it didn't say
     };
     Status status(int slot) const;
 
@@ -53,6 +57,8 @@ private:
     struct Playlist {
         bool ok = false;
         int target = 2;
+        std::string roll;       // ad roll type, e.g. "MIDROLL" (for the log)
+        double pod_secs = 0;    // length Twitch gives for the ad break (for the log)
         std::vector<Seg> segs;
         bool newest_is_ad() const { return !segs.empty() && segs.back().ad; }
     };
@@ -64,8 +70,16 @@ private:
     };
     struct Backup {
         std::string url, name, group;
-        double fetched_at = 0;  // when the URL was resolved (or last failed to resolve)
+        // When the URL was resolved (or last failed to resolve). now_seconds() counts from app start, so
+        // "never" must be far in the past, not 0.
+        double fetched_at = -1e9;
         std::string error;
+        bool had_ads = false;   // its playlist showed ads the last time it was checked
+    };
+    struct BackupSource {
+        std::string key;  // "embed", "site/ios", ...
+        const char* type;
+        const char* platform;
     };
     struct State {
         int gen = -1;
@@ -81,6 +95,11 @@ private:
         bool was_in_ad = false;
         std::unordered_map<std::string, int> ads_seen;  // backup key -> sessions with ads this break
         std::string last_choice;  // for logging changes only
+        bool warming = false;     // a background warm-up of the backups is running
+        double last_warm = -1e9;  // never (see Backup::fetched_at)
+        int warm_ready = -1, warm_ads = -1;  // for logging changes only
+        double ad_started = 0;               // when the current ad break began
+        double ad_secs = 0;                  // its announced length (the longest seen during it)
     };
     struct Slot {
         std::mutex work;  // serializes playlist building for this slot; guards `st`
@@ -94,12 +113,14 @@ private:
     void loop();
     void handle(sock_t fd);
     std::string playlist_for(int slot, int gen, bool& found);
-    void refresh(Slot& s);
+    void refresh(const std::shared_ptr<Slot>& s);
     bool fetch_backup(State& st, Playlist& out, std::string& type, std::string& name, std::string& report);
+    void warm_backups(const std::shared_ptr<Slot>& slot);
     static void append(State& st, const Playlist& pl, int src);
     static Playlist fetch_media(const std::string& url);
     static Backup resolve_backup(const std::string& login, const std::string& group, const char* type,
                                  const char* platform);
+    static const std::vector<BackupSource>& backup_sources();
 
     sock_t listen_fd_ = kNoSocket;
     int port_ = 0;

@@ -58,6 +58,7 @@ struct Config {
     std::string highlight_words = "";  // comma-separated extra words to highlight
     std::string ignored_users = "";  // comma-separated logins whose messages are hidden
     bool show_first_msg = true;  // "First-time chat" marker
+    bool show_votes = true;  // polls and predictions above the chat
     bool show_replies = true;  // "Replying to" line above replies
     bool animate_emotes = true;
     bool emoji_images = true;  // draw emoji as Twemoji images

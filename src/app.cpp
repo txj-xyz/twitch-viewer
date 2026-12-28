@@ -32,6 +32,16 @@ App::App(GLFWwindow* win, Config& cfg) : win_(win), cfg_(cfg) {
     chat_.on_message = [this](const IrcMessage& m) { on_irc(m); };
     chat_.on_status = [this](const std::string& s) { chat_status_ = s; };
 
+    events_.on_vote = [this](const std::string& id, const twitch::Vote& v) {
+        for (auto& [ch, r] : rooms_)
+            if (r->channel_id == id) apply_vote(*r, v);
+    };
+    events_.on_connected = [this] {
+        for (auto& [ch, r] : rooms_)
+            if (now_seconds() > r->interact_at + 5) r->interact_at = -1e9;  // catch up on what was missed
+    };
+    events_.start();
+
     load_global_emotes();
     check_auth(true);
 }
@@ -47,6 +57,7 @@ void App::shutdown() {
     http_abort_all();
     proxy_.stop();
     chat_.stop();
+    events_.stop();
     pool_.shutdown();
     for (auto& v : views_) v->player->shutdown();
     views_.clear();
@@ -561,6 +572,7 @@ void App::update() {
     }
     if (debug_chat_pending_ && !stv_global_.empty()) inject_debug_chat();
     pump_badge_lookups();
+    update_interactions();
     if (!auth_checking_ && !tw_global_loaded_ && !tw_global_inflight_ && now >= tw_global_retry_)
         load_twitch_badges_global();
     if (!auth_checking_ && now >= next_refresh_ && !refresh_inflight_) refresh_channels();
@@ -1136,6 +1148,10 @@ void App::draw_settings_chat() {
     ImGui::Checkbox("Keep deleted and timed-out messages (greyed out)", &cfg_.show_deleted);
     ImGui::Checkbox("Show what a reply is replying to", &cfg_.show_replies);
     ImGui::Checkbox("Mark first-time chatters", &cfg_.show_first_msg);
+
+    ImGui::SeparatorText("Polls & predictions");
+    ImGui::Checkbox("Show polls and predictions above the chat", &cfg_.show_votes);
+    help("Voting and predicting open the channel's chat on twitch.tv: Twitch doesn't let other apps do that.");
 
     ImGui::SeparatorText("Highlights & ignores");
     ImGui::Checkbox("Highlight messages that mention me", &cfg_.highlight_mentions);

@@ -80,6 +80,7 @@ void Config::load() {
     get_to(j, "highlight_words", highlight_words);
     get_to(j, "ignored_users", ignored_users);
     get_to(j, "show_first_msg", show_first_msg);
+    get_to(j, "show_votes", show_votes);
     get_to(j, "show_replies", show_replies);
     get_to(j, "animate_emotes", animate_emotes);
     get_to(j, "emoji_images", emoji_images);
@@ -158,6 +159,7 @@ void Config::save() const {
         {"highlight_words", highlight_words},
         {"ignored_users", ignored_users},
         {"show_first_msg", show_first_msg},
+        {"show_votes", show_votes},
         {"show_replies", show_replies},
         {"animate_emotes", animate_emotes},
         {"emoji_images", emoji_images},

@@ -1,6 +1,9 @@
 #include "twitch.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
 #include <random>
 #include <unordered_map>
 
@@ -15,17 +18,16 @@ namespace twitch {
 
 const char* kScopes = "chat:read chat:edit user:read:follows";
 
+// Used by every third-party player for GQL.
+const char* const kWebClientId = "kimne78kx3ncx6brgo4mv6wki5h1ko";
+
 namespace {
 
-// Public client id of the twitch.tv web player; used by every third-party player for GQL.
-constexpr const char* kGqlClientId = "kimne78kx3ncx6brgo4mv6wki5h1ko";
-
-HttpResponse gql(const json& body, int timeout = 15) {
-    return http_do({"POST",
-                    "https://gql.twitch.tv/gql",
-                    {std::string("Client-ID: ") + kGqlClientId, "Content-Type: text/plain;charset=UTF-8"},
-                    body.dump(),
-                    timeout});
+HttpResponse gql(const json& body, int timeout = 15, const std::string& device_id = {}) {
+    std::vector<std::string> headers{std::string("Client-ID: ") + kWebClientId,
+                                     "Content-Type: text/plain;charset=UTF-8"};
+    if (!device_id.empty()) headers.push_back("X-Device-Id: " + device_id);
+    return http_do({"POST", "https://gql.twitch.tv/gql", std::move(headers), body.dump(), timeout});
 }
 
 std::vector<std::string> helix_headers(const Auth& a) {
@@ -180,7 +182,8 @@ bool fetch_channels(const std::vector<std::string>& logins, const Auth& auth, st
 }
 
 bool fetch_stream_variants(const std::string& login, std::vector<StreamVariant>& out, std::string& err,
-                           const std::string& player_type, const std::string& platform, int timeout) {
+                           const std::string& player_type, const std::string& platform, int timeout,
+                           const std::string& device_id) {
     static const char* q =
         "query PlaybackAccessToken_Template($login: String!, $isLive: Boolean!, $vodID: ID!, $isVod: Boolean!, "
         "$playerType: String!, $platform: String!) { streamPlaybackAccessToken(channelName: $login, params: "
@@ -197,7 +200,7 @@ bool fetch_stream_variants(const std::string& login, std::vector<StreamVariant>&
                    {"vodID", ""},
                    {"playerType", player_type},
                    {"platform", platform}}}};
-    auto res = gql(body, timeout);
+    auto res = gql(body, timeout, device_id);
     if (!res.ok()) {
         err = "token request failed: " + res.describe();
         return false;
@@ -215,7 +218,7 @@ bool fetch_stream_variants(const std::string& login, std::vector<StreamVariant>&
     }
     std::string value = jstr(*tok, "value"), sig = jstr(*tok, "signature");
 
-    static std::mt19937 rng{std::random_device{}()};
+    thread_local std::mt19937 rng{std::random_device{}()};
     std::string url = "https://usher.ttvnw.net/api/channel/hls/" + url_encode(login) +
                       ".m3u8?allow_source=true&allow_audio_only=true&fast_bread=true"
                       "&playlist_include_framerate=true&player_backend=mediaplayer"
@@ -236,6 +239,15 @@ bool fetch_stream_variants(const std::string& login, std::vector<StreamVariant>&
         return false;
     }
     return true;
+}
+
+std::string random_device_id() {
+    static std::mutex m;
+    static std::mt19937_64 rng{std::random_device{}()};
+    std::lock_guard lk(m);
+    char buf[33];
+    snprintf(buf, sizeof buf, "%016llx%016llx", (unsigned long long)rng(), (unsigned long long)rng());
+    return buf;
 }
 
 bool fetch_followed_live(const Auth& auth, const std::string& user_id, std::vector<ChannelInfo>& out,
@@ -312,6 +324,163 @@ bool fetch_badges(const Auth& auth, const std::string& channel_id, std::vector<B
     for (auto& b : *list)
         if (b.is_object()) out.push_back({jstr(b, "setID"), jstr(b, "version"), jstr(b, "title"), jstr(b, "imageURL")});
     err.clear();
+    return true;
+}
+
+// ---------------------------------------------------------------- polls, predictions, points, bits
+
+Vote::State vote_state(const std::string& s) {
+    if (s == "ACTIVE") return Vote::Active;
+    if (s == "LOCKED" || s == "RESOLVE_PENDING") return Vote::Locked;
+    if (s == "CANCELED" || s == "CANCEL_PENDING") return Vote::Canceled;
+    if (s == "RESOLVED" || s == "COMPLETED" || s == "TERMINATED" || s == "ARCHIVED") return Vote::Ended;
+    return Vote::Hidden;  // MODERATED, INVALID, ...
+}
+
+double parse_time(const std::string& iso) {
+    tm t{};
+    double sec = 0;
+    if (sscanf(iso.c_str(), "%d-%d-%dT%d:%d:%lf", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &sec) != 6)
+        return 0;
+    t.tm_year -= 1900;
+    t.tm_mon -= 1;
+    return double(utc_mktime(&t)) + sec;
+}
+
+namespace {
+
+const json& at(const json& j, const char* key) {
+    static const json null;
+    if (!j.is_object()) return null;
+    auto it = j.find(key);
+    return it == j.end() ? null : *it;
+}
+long long num(const json& j, const char* key) {
+    const json& v = at(j, key);
+    return v.is_number() ? v.get<long long>() : 0;
+}
+bool flag(const json& j, const char* key) {
+    const json& v = at(j, key);
+    return v.is_boolean() && v.get<bool>();
+}
+
+// The rewards every channel has come without a title.
+std::string automatic_reward_title(const std::string& type) {
+    if (type == "SEND_HIGHLIGHTED_MESSAGE") return "Highlight My Message";
+    if (type == "SINGLE_MESSAGE_BYPASS_SUB_MODE") return "Send a Message in Sub-Only Mode";
+    if (type == "RANDOM_SUB_EMOTE_UNLOCK") return "Unlock a Random Sub Emote";
+    if (type == "CHOSEN_SUB_EMOTE_UNLOCK") return "Choose an Emote to Unlock";
+    if (type == "CHOSEN_MODIFIED_SUB_EMOTE_UNLOCK") return "Modify a Single Emote";
+    return {};
+}
+
+void add_cheermotes(const json& groups, std::vector<Cheermote>& out) {
+    if (!groups.is_array()) return;
+    for (auto& g : groups) {
+        std::string tmpl = at(g, "templateURL").is_string() ? g["templateURL"].get<std::string>() : "";
+        if (tmpl.empty() || !at(g, "nodes").is_array()) continue;
+        for (auto& n : g["nodes"]) {
+            if (!n.is_object()) continue;
+            Cheermote c;
+            c.prefix = to_lower(jstr(n, "prefix"));
+            if (c.prefix.empty() || !at(n, "tiers").is_array()) continue;
+            for (auto& t : n["tiers"]) {
+                long long bits = num(t, "bits");
+                if (bits <= 0) continue;
+                std::string url = tmpl;
+                const std::pair<const char*, std::string> subst[] = {
+                    {"PREFIX", c.prefix},      {"TIER", std::to_string(bits)}, {"BACKGROUND", "dark"},
+                    {"ANIMATION", "animated"}, {"SCALE", "2"},                 {"EXTENSION", "gif"}};
+                for (auto& [from, to] : subst)
+                    if (size_t p = url.find(from); p != std::string::npos) url.replace(p, strlen(from), to);
+                c.tiers.push_back({bits, url});
+            }
+            std::sort(c.tiers.begin(), c.tiers.end(), [](auto& a, auto& b) { return a.bits < b.bits; });
+            if (!c.tiers.empty()) out.push_back(std::move(c));
+        }
+    }
+}
+
+}  // namespace
+
+bool fetch_interactions(const std::string& channel_id, Interactions& out, std::string& err) {
+    static const char* q =
+        "fragment P on PredictionEvent{id title status createdAt predictionWindowSeconds "
+        "outcomes{id title color totalPoints totalUsers}} "
+        "query($id:ID!){user(id:$id){"
+        "cheer{cheerGroups{templateURL nodes{prefix tiers{bits}}}}"
+        "channel{activePredictionEvents{...P} lockedPredictionEvents{...P}"
+        "communityPointsSettings{isEnabled name image{url2x}"
+        "automaticRewards{type cost defaultCost isEnabled image{url2x} defaultImage{url2x}}"
+        "customRewards{id title cost prompt isEnabled isPaused isInStock isSubOnly image{url2x} defaultImage{url2x}}}}}"
+        "cheerConfig{groups{templateURL nodes{prefix tiers{bits}}}}}";
+    auto res = gql({{"query", q}, {"variables", {{"id", channel_id}}}});
+    json j = res.ok() ? json::parse(res.body, nullptr, false) : json();
+    const json& user = at(at(j, "data"), "user");
+    if (!user.is_object()) {
+        err = res.describe();
+        return false;
+    }
+    out = {};
+    add_cheermotes(at(at(at(j, "data"), "cheerConfig"), "groups"), out.cheermotes);
+    add_cheermotes(at(at(user, "cheer"), "cheerGroups"), out.cheermotes);
+
+    const json& ch = at(user, "channel");
+    for (const char* key : {"activePredictionEvents", "lockedPredictionEvents"}) {
+        if (!at(ch, key).is_array()) continue;
+        for (auto& p : ch[key]) {
+            if (!p.is_object()) continue;
+            Vote v;
+            v.kind = Vote::Prediction;
+            v.id = jstr(p, "id");
+            v.title = jstr(p, "title");
+            v.state = vote_state(jstr(p, "status"));
+            v.ends_at = now_seconds() + parse_time(jstr(p, "createdAt")) + double(num(p, "predictionWindowSeconds")) -
+                        double(time(nullptr));
+            if (at(p, "outcomes").is_array())
+                for (auto& o : p["outcomes"])
+                    if (o.is_object())
+                        v.options.push_back({jstr(o, "id"), jstr(o, "title"), jstr(o, "color"), num(o, "totalPoints"),
+                                             num(o, "totalUsers"), false});
+            if (!v.id.empty()) out.predictions.push_back(std::move(v));
+        }
+    }
+
+    const json& cps = at(ch, "communityPointsSettings");
+    out.points_enabled = flag(cps, "isEnabled");
+    if (!cps.is_object()) return true;
+    out.points_name = jstr(cps, "name");
+    if (at(cps, "image").is_object()) out.points_icon = jstr(cps["image"], "url2x");
+    auto image = [](const json& r) {
+        for (const char* k : {"image", "defaultImage"})
+            if (at(r, k).is_object())
+                if (std::string u = jstr(r[k], "url2x"); !u.empty()) return u;
+        return std::string();
+    };
+    if (at(cps, "automaticRewards").is_array())
+        for (auto& r : cps["automaticRewards"]) {
+            if (!r.is_object() || !flag(r, "isEnabled")) continue;
+            Reward w;
+            w.id = jstr(r, "type");
+            w.title = automatic_reward_title(w.id);
+            w.cost = num(r, "cost") ? num(r, "cost") : num(r, "defaultCost");
+            w.image_url = image(r);
+            if (!w.title.empty() && w.cost > 0) out.rewards.push_back(std::move(w));
+        }
+    if (at(cps, "customRewards").is_array())
+        for (auto& r : cps["customRewards"]) {
+            if (!r.is_object() || !flag(r, "isEnabled")) continue;
+            Reward w;
+            w.id = jstr(r, "id");
+            w.title = jstr(r, "title");
+            w.prompt = jstr(r, "prompt");
+            w.cost = num(r, "cost");
+            w.image_url = image(r);
+            w.available = !flag(r, "isPaused") && flag(r, "isInStock");
+            w.sub_only = flag(r, "isSubOnly");
+            out.rewards.push_back(std::move(w));
+        }
+    std::stable_sort(out.rewards.begin(), out.rewards.end(), [](auto& a, auto& b) { return a.cost < b.cost; });
     return true;
 }
 

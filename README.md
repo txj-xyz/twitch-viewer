@@ -30,6 +30,7 @@
 - Twitch badges (moderator, VIP, subscriber months, ...) and 7TV badges, plus emoji drawn as Twemoji.
 - Replies, mentions, highlights, first-time chatter markers, sub notices, timeouts and deleted messages.
 - **Emote picker:** start typing and matching emotes appear above the chat box.
+- **Polls and predictions** appear above the chat with live results and a countdown. **Rewards** lists the channel's Channel Points rewards. Cheers show as animated cheermotes.
 - One chat tab per open stream.
 
 **Everything else**
@@ -122,6 +123,8 @@ Register an app at <https://dev.twitch.tv/console/apps> with the OAuth Redirect 
 | **Audio** in the toolbar | Volume per stream, mute, solo, hear one or all |
 | Click a name in chat | Mention them |
 | Right-click a chat message | Copy or reply |
+| **Vote on Twitch** / **Predict on Twitch** | Open the channel's chat on twitch.tv to take part |
+| **Rewards** next to the chat box | Channel Points rewards and Bits |
 | Typing in the chat box | Emote picker: `Tab`/`Enter` to complete, `Up`/`Down` to choose |
 
 Every setting is in **Settings** (sidebar), split into General, Video, Chat, Emotes & badges, Streams, Account and Shortcuts.
@@ -165,9 +168,11 @@ Making a release: bump the version in `CMakeLists.txt`, add a section to `CHANGE
 ## Privacy
 
 - Settings, favorites and your login token live in `config.json` in your settings folder, readable only by you: `%APPDATA%\twitch-viewer` on Windows, `~/Library/Application Support/twitch-viewer` on macOS, `~/.config/twitch-viewer` on Linux. The **Open config folder** button at the bottom of Settings opens it. Nothing is sent anywhere else.
-- The app talks to Twitch (video, chat, channel info) and to 7TV, BetterTTV and FrankerFaceZ for emotes and badges. Emoji images come from the jsDelivr CDN.
+- The app talks to Twitch (video, chat, channel info, polls and predictions) and to 7TV, BetterTTV and FrankerFaceZ for emotes and badges. Emoji images come from the jsDelivr CDN.
 
 ## FAQ
+
+**Why do voting, predicting, redeeming and cheering open my browser?** Twitch has no way for other apps to do these for a viewer. The app shows what's going on, and the buttons open that channel's chat on twitch.tv, where you're signed in and can take part. Your points balance is shown there too. A poll that was already running when you opened a channel appears with its next vote.
 
 **Why is the video a few seconds behind the browser?** The app uses normal HLS rather than the browser's low-latency mode. Press **Reload** to jump back to live.
 
