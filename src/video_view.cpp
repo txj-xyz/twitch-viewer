@@ -464,11 +464,22 @@ void App::draw_view(StreamView& v, ImVec2 p, ImVec2 sz, bool free_mode) {
     if (cfg_.block_ads && cfg_.show_ad_badge && proxy_ok_ && pl.active()) {
         auto ps = proxy_.status(v.id);
         std::string badge_s;
-        if (ps.in_ad)
-            badge_s = ps.on_backup ? "Ad blocked - playing " + (ps.backup_name.empty() ? std::string("a backup")
-                                                                                     : ps.backup_name) +
+        if (ps.in_ad) {
+            // Countdown from the length Twitch announced; if the break runs past it (or none was given),
+            // show how long it has lasted instead.
+            auto mmss = [](double secs) {
+                int t = std::max(0, int(secs + 0.5));
+                char buf[16];
+                snprintf(buf, sizeof buf, "%d:%02d", t / 60, t % 60);
+                return std::string(buf);
+            };
+            double elapsed = now_seconds() - ps.ad_started, left = ps.ad_secs - elapsed;
+            std::string when = left >= 1 ? mmss(left) + " left" : mmss(elapsed) + " so far";
+            badge_s = ps.on_backup ? "Ad blocked (" + when + ") - playing " +
+                                         (ps.backup_name.empty() ? std::string("a backup") : ps.backup_name) +
                                          " backup until it ends"
-                                   : "Ad blocked - no ad-free backup, waiting for the stream to resume...";
+                                   : "Ad break (" + when + ") - no ad-free backup, the stream resumes after it";
+        }
         const char* badge = badge_s.empty() ? nullptr : badge_s.c_str();
         if (badge) {
             ImVec2 bp(p.x + 6 * s, y);

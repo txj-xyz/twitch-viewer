@@ -1,6 +1,8 @@
 #include "twitch.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <mutex>
 #include <random>
 #include <unordered_map>
 
@@ -20,12 +22,11 @@ namespace {
 // Public client id of the twitch.tv web player; used by every third-party player for GQL.
 constexpr const char* kGqlClientId = "kimne78kx3ncx6brgo4mv6wki5h1ko";
 
-HttpResponse gql(const json& body, int timeout = 15) {
-    return http_do({"POST",
-                    "https://gql.twitch.tv/gql",
-                    {std::string("Client-ID: ") + kGqlClientId, "Content-Type: text/plain;charset=UTF-8"},
-                    body.dump(),
-                    timeout});
+HttpResponse gql(const json& body, int timeout = 15, const std::string& device_id = {}) {
+    std::vector<std::string> headers{std::string("Client-ID: ") + kGqlClientId,
+                                     "Content-Type: text/plain;charset=UTF-8"};
+    if (!device_id.empty()) headers.push_back("X-Device-Id: " + device_id);
+    return http_do({"POST", "https://gql.twitch.tv/gql", std::move(headers), body.dump(), timeout});
 }
 
 std::vector<std::string> helix_headers(const Auth& a) {
@@ -180,7 +181,8 @@ bool fetch_channels(const std::vector<std::string>& logins, const Auth& auth, st
 }
 
 bool fetch_stream_variants(const std::string& login, std::vector<StreamVariant>& out, std::string& err,
-                           const std::string& player_type, const std::string& platform, int timeout) {
+                           const std::string& player_type, const std::string& platform, int timeout,
+                           const std::string& device_id) {
     static const char* q =
         "query PlaybackAccessToken_Template($login: String!, $isLive: Boolean!, $vodID: ID!, $isVod: Boolean!, "
         "$playerType: String!, $platform: String!) { streamPlaybackAccessToken(channelName: $login, params: "
@@ -197,7 +199,7 @@ bool fetch_stream_variants(const std::string& login, std::vector<StreamVariant>&
                    {"vodID", ""},
                    {"playerType", player_type},
                    {"platform", platform}}}};
-    auto res = gql(body, timeout);
+    auto res = gql(body, timeout, device_id);
     if (!res.ok()) {
         err = "token request failed: " + res.describe();
         return false;
@@ -215,7 +217,7 @@ bool fetch_stream_variants(const std::string& login, std::vector<StreamVariant>&
     }
     std::string value = jstr(*tok, "value"), sig = jstr(*tok, "signature");
 
-    static std::mt19937 rng{std::random_device{}()};
+    thread_local std::mt19937 rng{std::random_device{}()};
     std::string url = "https://usher.ttvnw.net/api/channel/hls/" + url_encode(login) +
                       ".m3u8?allow_source=true&allow_audio_only=true&fast_bread=true"
                       "&playlist_include_framerate=true&player_backend=mediaplayer"
@@ -236,6 +238,15 @@ bool fetch_stream_variants(const std::string& login, std::vector<StreamVariant>&
         return false;
     }
     return true;
+}
+
+std::string random_device_id() {
+    static std::mutex m;
+    static std::mt19937_64 rng{std::random_device{}()};
+    std::lock_guard lk(m);
+    char buf[33];
+    snprintf(buf, sizeof buf, "%016llx%016llx", (unsigned long long)rng(), (unsigned long long)rng());
+    return buf;
 }
 
 bool fetch_followed_live(const Auth& auth, const std::string& user_id, std::vector<ChannelInfo>& out,

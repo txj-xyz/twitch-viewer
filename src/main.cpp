@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -143,6 +144,11 @@ void setup_theme() {
     c[ImGuiCol_NavCursor] = accent;
 }
 
+// Set by SIGTERM/SIGINT (a logout, shutdown or `kill`): leave the main loop the normal way, so the open
+// streams are saved as on closing the window.
+volatile std::sig_atomic_t g_quit_signal = 0;
+void on_quit_signal(int) { g_quit_signal = 1; }
+
 }  // namespace
 
 #if defined(_WIN32)
@@ -257,7 +263,10 @@ int main(int argc, char** argv) {
             if (key != ImGuiKey_None) dbg_keys.push_back({atof(k.c_str()), key, 0});
         }
         int extra_frames = 2;
+        std::signal(SIGTERM, on_quit_signal);
+        std::signal(SIGINT, on_quit_signal);
         while (!glfwWindowShouldClose(win)) {
+            if (g_quit_signal) break;
             if (extra_frames > 0) {
                 glfwPollEvents();
                 extra_frames--;

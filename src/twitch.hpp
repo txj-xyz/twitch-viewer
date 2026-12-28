@@ -31,9 +31,13 @@ bool fetch_channels(const std::vector<std::string>& logins, const Auth& auth, st
 
 // Resolves the HLS variants for a live channel. err == "offline" when the channel isn't live.
 // player_type/platform select which player Twitch thinks is asking ("site", "embed", "autoplay", ...).
+// device_id, if set, is sent as X-Device-Id: Twitch keys viewer sessions (and their ads) on it.
 bool fetch_stream_variants(const std::string& login, std::vector<StreamVariant>& out, std::string& err,
                            const std::string& player_type = "site", const std::string& platform = "web",
-                           int timeout = 15);
+                           int timeout = 15, const std::string& device_id = {});
+
+// A random 32-character hex id, like the ones Twitch's web player makes for X-Device-Id.
+std::string random_device_id();
 
 // Live streams the signed-in user follows (Helix, needs user:read:follows).
 bool fetch_followed_live(const Auth& auth, const std::string& user_id, std::vector<ChannelInfo>& out,

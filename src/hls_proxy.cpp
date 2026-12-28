@@ -3,9 +3,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdarg>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <ctime>
 #include <future>
+#include <random>
 
 #include "http.hpp"
 #include "twitch.hpp"
@@ -13,25 +17,19 @@
 
 namespace {
 
-// Backup streams tried during ad breaks (all fetched in parallel; the best clean quality wins, ties go
-// by this order). Same list as the TTV AB extension: a new token is a new viewer session, and Twitch
-// often has no ad scheduled for it, even for "site" itself. "autoplay" on the Android platform is
-// usually ad-free but only 360p.
-struct BackupSource {
-    const char* type;
-    const char* platform;
-};
-const BackupSource kBackups[] = {
-    {"site", "web"},     {"channel_home_live", "web"}, {"dashboard", "web"},
-    {"embed", "web"},    {"popout", "web"},            {"mobile_web", "web"},
-    {"autoplay", "android"}, {"picture-by-picture", "web"},
-};
 constexpr size_t kWindow = 20;            // segments kept in the served playlist
-constexpr double kBackupTtl = 600;        // re-request backup tokens after this many seconds
+constexpr double kBackupTtl = 1200;       // renew warm backups this old (only while the stream has no ad)
 constexpr double kBackupRetry = 3;        // wait this long before retrying a backup that failed to resolve
+constexpr double kWarmInterval = 30;      // check the warm backups this often while the stream has no ad
 // A backup whose session got an ad gets a new session after this long (as TTV AB does: 15 s, then
-// 30 s after 3 ads and 60 s after 5 in the same break).
-double ad_retry_delay(int ads_seen) { return ads_seen >= 5 ? 60 : ads_seen >= 3 ? 30 : 15; }
+// 30 s after 3 ads and 60 s after 5 in the same break), +-40% so the backups don't all retry at the same
+// moment: in a long break, sessions requested early keep their ads for minutes while ones requested later
+// are often clean, so a steady trickle of new sessions finds one sooner.
+double ad_retry_delay(int ads_seen) {
+    thread_local std::mt19937 rng{std::random_device{}()};
+    double base = ads_seen >= 5 ? 60 : ads_seen >= 3 ? 30 : 15;
+    return base * std::uniform_real_distribution<double>(0.6, 1.4)(rng);
+}
 constexpr int kPlaylistTimeout = 5;       // seconds; mpv is waiting on us, so don't hang on a slow request
 constexpr int kTokenTimeout = 6;
 
@@ -83,6 +81,35 @@ std::string attr(const std::string& line, const char* key) {
     return line.substr(p, e == std::string::npos ? std::string::npos : e - p);
 }
 
+// "[adblock] ..." lines go to stderr and, with the local time, to adblock.log in the config folder, so an
+// ad break that went wrong can be looked at afterwards (there is no console on Windows). The log is
+// started over as adblock.old.log once it passes 2 MB.
+void adlog(const char* fmt, ...) {
+    static std::mutex m;
+    char msg[4096];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    time_t t = time(nullptr);
+    tm lt{};
+#ifdef _WIN32
+    localtime_s(&lt, &t);
+#else
+    localtime_r(&t, &lt);
+#endif
+    char stamp[32];
+    strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S", &lt);
+    std::lock_guard lk(m);
+    fprintf(stderr, "[adblock] %s\n", msg);
+    static std::string path = config_dir() + "/adblock.log";
+    std::error_code ec;
+    if (std::filesystem::file_size(fs_path(path), ec) > (2u << 20) && !ec)
+        std::filesystem::rename(fs_path(path), fs_path(config_dir() + "/adblock.old.log"), ec);
+    std::ofstream f(fs_path(path), std::ios::app);
+    if (f) f << stamp << ' ' << msg << '\n';
+}
+
 bool send_all(sock_t fd, const std::string& data) {
     size_t off = 0;
     while (off < data.size()) {
@@ -94,6 +121,29 @@ bool send_all(sock_t fd, const std::string& data) {
 }
 
 }  // namespace
+
+// Backup streams tried during ad breaks (all fetched in parallel; the best clean quality wins, ties go
+// by this order). Same list as the TTV AB extension: each one is a new signed-out viewer session, and
+// Twitch often has no ad scheduled for it, even for "site" itself. "autoplay" on the Android platform is
+// usually ad-free but only 360p. The "site" streams of Twitch's iOS, Android and PS5 apps and the Android
+// "mobile_web" (mobile feed) stream are TTV AB's later additions for breaks where the others get ads.
+const std::vector<HlsProxy::BackupSource>& HlsProxy::backup_sources() {
+    static const std::vector<BackupSource> v = [] {
+        std::vector<BackupSource> out;
+        for (auto [type, platform] : std::initializer_list<std::pair<const char*, const char*>>{
+                 {"site", "web"}, {"channel_home_live", "web"}, {"dashboard", "web"}, {"embed", "web"},
+                 {"popout", "web"}, {"mobile_web", "web"}, {"site", "ios"}, {"site", "android"},
+                 {"site", "ps5"}, {"mobile_web", "android"}, {"autoplay", "android"},
+                 {"picture-by-picture", "web"}}) {
+            std::string key = type;
+            // "autoplay" is always the Android one; other non-web platforms are named in the key.
+            if (std::string(platform) != "web" && key != "autoplay") key += std::string("/") + platform;
+            out.push_back({key, type, platform});
+        }
+        return out;
+    }();
+    return v;
+}
 
 // ---------------------------------------------------------------- server
 
@@ -234,12 +284,12 @@ std::string HlsProxy::playlist_for(int slot_id, int gen, bool& found) {
         st.primary = slot->url;
     }
 
-    refresh(*slot);
+    refresh(slot);
     // At start-up (e.g. a pre-roll with no clean backup) there may be nothing to play yet: wait a bit.
     for (int i = 0; i < 25 && st.window.empty() && !stop_; i++) {
         std::this_thread::sleep_for(std::chrono::seconds(1));
         if (!still_current()) return {};
-        refresh(*slot);
+        refresh(slot);
     }
     if (st.window.empty()) return {};
 
@@ -299,6 +349,8 @@ HlsProxy::Playlist HlsProxy::fetch_media(const std::string& url) {
                 std::string d = attr(line, "DURATION"), e = attr(line, "END-DATE");
                 double end = !d.empty() ? s + std::atof(d.c_str()) : (!e.empty() ? parse_iso8601(e) : s + 3600);
                 if (s > 0) ads.push_back({s, end});
+                if (pl.roll.empty()) pl.roll = attr(line, "X-TV-TWITCH-AD-ROLL-TYPE");
+                if (pl.pod_secs == 0) pl.pod_secs = std::atof(attr(line, "X-TV-TWITCH-AD-POD-FILLED-DURATION").c_str());
             }
         } else if (line.rfind("#EXT-X-MAP:", 0) == 0) {
             std::string u = attr(line, "URI");
@@ -359,7 +411,10 @@ HlsProxy::Backup HlsProxy::resolve_backup(const std::string& login, const std::s
     Backup b;
     b.fetched_at = now_seconds();
     std::vector<twitch::StreamVariant> v;
-    if (!twitch::fetch_stream_variants(login, v, b.error, type, platform, kTokenTimeout)) return b;
+    // A new device id per backup: each is a separate signed-out viewer, so the ads Twitch has given our
+    // main stream (or another backup) are not tied to it.
+    if (!twitch::fetch_stream_variants(login, v, b.error, type, platform, kTokenTimeout, twitch::random_device_id()))
+        return b;
     // The same quality if this player type offers it, otherwise the best one that isn't higher than it
     // (or its lowest, if all are higher). Backups like "autoplay" usually only offer 360p.
     const twitch::StreamVariant* pick = nullptr;
@@ -387,7 +442,8 @@ HlsProxy::Backup HlsProxy::resolve_backup(const std::string& login, const std::s
 bool HlsProxy::fetch_backup(State& st, Playlist& out, std::string& type_used, std::string& name_used,
                             std::string& report) {
     struct Cand {
-        std::string key;  // player type, or "debug"
+        std::string key;  // "embed", "site/ios", ..., or "debug"
+        const char* type;
         const char* platform;
     };
     std::vector<Cand> cands;
@@ -400,9 +456,9 @@ bool HlsProxy::fetch_backup(State& st, Playlist& out, std::string& type_used, st
         const char* nm = getenv("TV_DEBUG_HLS_BACKUP_NAME");
         b.name = nm && *nm ? nm : "debug";
         b.fetched_at = now_seconds();
-        cands.push_back({"debug", ""});
+        cands.push_back({"debug", "", ""});
     } else {
-        for (auto& k : kBackups) cands.push_back({k.type, k.platform});
+        for (auto& k : backup_sources()) cands.push_back({k.key, k.type, k.platform});
     }
     // Among equally good backups, stay on the one used last: switching sources costs a hiccup.
     std::stable_partition(cands.begin(), cands.end(), [&](const Cand& c) { return c.key == st.preferred_backup; });
@@ -410,25 +466,28 @@ bool HlsProxy::fetch_backup(State& st, Playlist& out, std::string& type_used, st
     struct Result {
         Backup b;
         Playlist pl;
+        bool fresh = false;  // requested just now, during the break
     };
     std::vector<std::future<Result>> futs;
     double now = now_seconds();
     for (auto& c : cands) {
         Backup cur = st.backups[c.key];
         bool is_debug = c.key == "debug";
-        bool stale = !is_debug && (cur.url.empty() ? now - cur.fetched_at > kBackupRetry
-                                                   : now - cur.fetched_at > kBackupTtl);
-        futs.push_back(std::async(std::launch::async, [cur, key = c.key, platform = c.platform, stale, is_debug,
+        // A working backup is kept for the whole break, however old: a new one would likely get ads of its
+        // own. Only a missing one (failed, or dropped for having ads) is requested again.
+        bool stale = !is_debug && cur.url.empty() && now - cur.fetched_at > kBackupRetry;
+        futs.push_back(std::async(std::launch::async, [cur, type = c.type, platform = c.platform, stale, is_debug,
                                                        login = st.login, group = st.group]() {
             Result r;
-            r.b = stale ? resolve_backup(login, group, key.c_str(), platform) : cur;
+            r.b = stale ? resolve_backup(login, group, type, platform) : cur;
+            r.fresh = stale;
             if (r.b.url.empty()) return r;
             r.pl = fetch_media(r.b.url);
             if (!r.pl.ok && !is_debug) {
                 // Probably an expired token: resolve again next time (right away if this one was old).
                 r.b.url.clear();
                 r.b.error = "playlist request failed";
-                if (!stale) r.b.fetched_at = 0;
+                if (!stale) r.b.fetched_at = -1e9;
             }
             return r;
         }));
@@ -438,14 +497,14 @@ bool HlsProxy::fetch_backup(State& st, Playlist& out, std::string& type_used, st
     int best_h = -1;  // pick the highest quality clean backup (ties: the order above)
     for (size_t i = 0; i < cands.size(); i++) {
         Result r = futs[i].get();
-        std::string label = cands[i].key + (std::string(cands[i].platform) == "android" ? "/android" : "");
+        const std::string& label = cands[i].key;
         if (!report.empty()) report += ", ";
         if (r.b.url.empty()) {
             report += label + ": " + (r.b.error.empty() ? std::string("unavailable") : r.b.error.substr(0, 80));
         } else if (r.pl.segs.empty()) {
             report += label + ": empty";
         } else if (r.pl.newest_is_ad()) {
-            report += label + ": has ads";
+            report += label + (r.fresh ? ": has ads (new)" : ": has ads");
             // Ads are per viewer session: get a new one for this player type a bit later.
             if (cands[i].key != "debug") {
                 int seen = ++st.ads_seen[cands[i].key];
@@ -454,7 +513,8 @@ bool HlsProxy::fetch_backup(State& st, Playlist& out, std::string& type_used, st
                 r.b.fetched_at = now_seconds() - kBackupRetry + ad_retry_delay(seen);
             }
         } else {
-            report += label + ": clean " + r.b.name;
+            r.b.had_ads = false;
+            report += label + (r.fresh ? ": clean (new) " : ": clean ") + r.b.name;
             int h = variant_height(r.b.group);
             if (!found || h > best_h) {
                 found = true;
@@ -470,7 +530,8 @@ bool HlsProxy::fetch_backup(State& st, Playlist& out, std::string& type_used, st
     return found;
 }
 
-void HlsProxy::refresh(Slot& slot) {
+void HlsProxy::refresh(const std::shared_ptr<Slot>& slot_ptr) {
+    Slot& slot = *slot_ptr;
     State& st = slot.st;
     Playlist prim = fetch_media(st.primary);
     if (!prim.ok) return;
@@ -492,17 +553,36 @@ void HlsProxy::refresh(Slot& slot) {
     const char* who = st.login.empty() ? "debug" : st.login.c_str();
     if (in_ad) {
         std::string choice = on_backup ? type + " " + name : "none";
+        if (!st.was_in_ad) {
+            st.ad_started = now_seconds();
+            st.ad_secs = 0;
+            adlog("%s: ad break started (%s, %.0f s announced)", who, prim.roll.empty() ? "unknown type" : prim.roll.c_str(),
+                  prim.pod_secs);
+        }
+        st.ad_secs = std::max(st.ad_secs, prim.pod_secs);
         if (!st.was_in_ad || choice != st.last_choice)
-            fprintf(stderr, "[adblock] %s: %s, %s [%s]\n", who, st.was_in_ad ? "still in ad break" : "ad break",
-                    on_backup ? ("playing backup " + choice).c_str() : "no ad-free backup, holding",
-                    report.c_str());
+            adlog("%s: %.0f s in: %s [%s]", who, now_seconds() - st.ad_started,
+                  on_backup ? ("playing backup " + choice).c_str() : "no ad-free backup, holding", report.c_str());
         st.last_choice = choice;
     } else if (st.was_in_ad) {
-        fprintf(stderr, "[adblock] %s: ad break over, back to the main stream\n", who);
+        adlog("%s: ad break over after %.0f s, back to the main stream", who, now_seconds() - st.ad_started);
         st.last_choice.clear();
         st.ads_seen.clear();
+        // Backups dropped for having ads were waiting out a retry delay meant for the break: open them
+        // again now, so they are ready before the next one.
+        for (auto& [key, b] : st.backups)
+            if (b.url.empty()) b.fetched_at = -1e9;
+        st.last_warm = -1e9;
     }
     st.was_in_ad = in_ad;
+
+    // Between ad breaks, keep the backups open and fresh in the background, so they exist before the
+    // next break starts.
+    if (!in_ad && !st.login.empty() && !st.warming && now_seconds() - st.last_warm > kWarmInterval) {
+        st.warming = true;
+        st.last_warm = now_seconds();
+        warm_backups(slot_ptr);
+    }
 
     std::lock_guard lk(m_);
     if (slot.gen != st.gen) return;
@@ -511,4 +591,66 @@ void HlsProxy::refresh(Slot& slot) {
     slot.status.on_backup = on_backup;
     slot.status.backup_type = type;
     slot.status.backup_name = name;
+    slot.status.ad_started = st.ad_started;
+    slot.status.ad_secs = in_ad ? st.ad_secs : 0;
+}
+
+// Resolves and checks the backups on a thread of its own: the caller holds the slot's work lock and mpv
+// is waiting for its playlist, so this returns at once. The results are merged in when they arrive.
+void HlsProxy::warm_backups(const std::shared_ptr<Slot>& slot) {
+    State& st = slot->st;
+    int gen = st.gen;
+    std::string login = st.login, group = st.group;
+    auto snapshot = st.backups;
+    active_++;
+    std::thread([this, slot, gen, login, group, snapshot = std::move(snapshot)]() mutable {
+        auto& sources = backup_sources();
+        std::vector<std::future<Backup>> futs;
+        double now = now_seconds();
+        for (auto& src : sources) {
+            Backup cur = snapshot[src.key];
+            bool renew = cur.url.empty() ? now - cur.fetched_at > kBackupRetry : now - cur.fetched_at > kBackupTtl;
+            futs.push_back(std::async(std::launch::async, [this, cur, renew, src, login, group]() {
+                if (stop_) return cur;
+                Backup b = renew ? resolve_backup(login, group, src.type, src.platform) : cur;
+                if (b.url.empty()) return b;
+                Playlist pl = fetch_media(b.url);
+                if (!pl.ok) {
+                    b.url.clear();
+                    b.error = "playlist request failed";
+                    if (!renew) b.fetched_at = -1e9; // probably expired: resolve again next time
+                } else {
+                    b.had_ads = pl.newest_is_ad();  // e.g. its own pre-roll; it usually ends on its own
+                }
+                return b;
+            }));
+        }
+        std::vector<Backup> got;
+        for (auto& f : futs) got.push_back(f.get());
+
+        std::lock_guard work(slot->work);
+        State& st = slot->st;
+        if (st.gen == gen) {
+            for (size_t i = 0; i < sources.size(); i++) {
+                // Skip any that an ad break's own handling changed meanwhile.
+                Backup& cur = st.backups[sources[i].key];
+                const Backup& old = snapshot[sources[i].key];
+                if (cur.url == old.url && cur.fetched_at == old.fetched_at) cur = std::move(got[i]);
+            }
+            int ready = 0, with_ads = 0;
+            for (auto& src : sources) {
+                const Backup& b = st.backups[src.key];
+                if (!b.url.empty()) (b.had_ads ? with_ads : ready)++;
+            }
+            if (ready != st.warm_ready || with_ads != st.warm_ads) {
+                adlog("%s: %d of %zu backups ready ahead of ad breaks%s", login.c_str(), ready, sources.size(),
+                      with_ads ? (" (" + std::to_string(with_ads) + " showing their own ad)").c_str() : "");
+                st.warm_ready = ready;
+                st.warm_ads = with_ads;
+            }
+            st.warming = false;
+            st.last_warm = now_seconds();
+        }
+        active_--;
+    }).detach();
 }
